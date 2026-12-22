@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Résumé Tailor</title>
+<!-- The Résumé Tailor on its own: the colours, the header and the tabs. What is under them is tailor.js + tailor.css, the
+     same files a host app can show as a tab of its own. -->
+<script>
+const look = v => {
+  document.documentElement.dataset.theme = v;
+  try { localStorage.setItem("rt:theme", v); } catch { /* private window */ }
+};
+let kept = null; try { kept = localStorage.getItem("rt:theme"); } catch { /* private window */ }
+look(kept === "light" ? "light" : "dark");
+</script>
+<link rel="stylesheet" href="tailor.css">
+<style>
+/* dark by default, light by the switch — every colour is a token */
+:root { color-scheme: dark; --paper: #101314; --side: #0c0f10; --panel: #171b1d; --panel-2: #1e2326; --field: #111516; --rule: #2a3135;
+  --ink: #e6e9ea; --ink-2: #bcc3c6; --muted: #8a9499; --act: #63b5a2; --act-hi: #77c4b2; --act-ink: #0b1513; --act-weak: #1a2c28;
+  --ok: #63b88a; --bad: #dd7f78; --bad-weak: #2f1c1b; --mark-ink: #e6c57e; --mark-weak: #2b2516; }
+:root[data-theme=light] { color-scheme: light; --paper: #f4f5f3; --side: #eceeeb; --panel: #fff; --panel-2: #f1f3f0; --field: #fff;
+  --rule: #dce1dc; --ink: #1b2220; --ink-2: #3f4a46; --muted: #68736e; --act: #2c7767; --act-hi: #246354; --act-ink: #fff;
+  --act-weak: #e1eeea; --ok: #2f7b51; --bad: #b5483f; --bad-weak: #f7e5e3; --mark-ink: #6d4a09; --mark-weak: #f6edd8; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--paper); color: var(--ink);
+  font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", -apple-system, "Microsoft JhengHei UI", system-ui, sans-serif; }
+header { background: var(--side); border-bottom: 1px solid var(--rule); }
+header > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; max-width: 1160px; margin: 0 auto;
+  padding: 10px 24px; }
+h1 { margin: 0; font-size: 17px; font-weight: 600; }
+nav { display: flex; flex: 1; gap: 4px; }
+nav a { padding: 7px 12px; border-radius: 8px; color: var(--ink-2); text-decoration: none; white-space: nowrap; }
+nav a:hover { background: var(--panel-2); }
+nav a[aria-current=page] { background: var(--act-weak); color: var(--act); font-weight: 600; }
+#home { color: var(--act); font-size: 13px; }
+#theme { padding: 7px 10px; border: 0; border-radius: 8px; background: none; color: var(--muted); font: inherit; font-size: 13px;
+  cursor: pointer; }
+#theme:hover { background: var(--panel-2); color: var(--ink); }
+:focus-visible { outline: 2px solid var(--act); outline-offset: 2px; }
+main { max-width: 1160px; margin: 0 auto; padding: 20px 24px 60px; }
+@media (max-width: 860px) {
+  header > div { padding: 10px 14px; }
+  h1 { flex: 1; }
+  nav { order: 3; flex-basis: 100%; }
+  main { padding: 14px 12px 48px; }
+}
+</style>
+</head>
+<body>
+<header><div><h1>Résumé Tailor</h1>
+  <nav aria-label="Main"><a href="#make">Make</a><a href="#made">Made before</a><a href="#settings">Settings</a></nav>
+  <a id="home" hidden></a><button type="button" id="theme"></button></div></header>
+<main></main>
+<script type="module">
+import { mount } from "./tailor.js";
+const home = document.getElementById("home"), sw = document.getElementById("theme");
+const dark = () => document.documentElement.dataset.theme !== "light";
+const app = mount(document.querySelector("main"), { go: view => { location.hash = view; },
+  onstate: d => { home.hidden = !d.home; if (d.home) { home.href = d.home.url; home.textContent = d.home.name; } } });
+const word = () => { sw.textContent = dark() ? "Light mode" : "Dark mode"; };
+sw.onclick = () => { look(dark() ? "light" : "dark"); word(); };
+function place() {
+  const tabs = [...document.querySelectorAll("nav a")], here = tabs.find(a => a.hash === location.hash) || tabs[0];
+  for (const a of tabs) a === here ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
+  app.show(here.hash.slice(1));
+}
+addEventListener("hashchange", place);
+word(); place();
+</script>
+</body>
+</html>

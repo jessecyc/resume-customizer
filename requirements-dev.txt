@@ -1,0 +1,6 @@
+# What the tests need besides the program's own packages. The page is tested in a real browser:
+#   python -m playwright install chromium       (without it: python -m pytest -m "not browser")
+-r resume_tailor/requirements.txt
+httpx==0.28.1
+playwright==1.63.0
+pytest==9.1.1

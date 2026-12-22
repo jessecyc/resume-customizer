@@ -1,0 +1,135 @@
+/* The Résumé Tailor's look (tailor.js). Every rule is under .rt and every colour is a token of the page it lives in —
+   page.html alone, those of the host app as a tab — so it follows that page's dark / light switch by itself. */
+.rt, .rt * { box-sizing: border-box; }
+.rt { color: var(--ink); line-height: 1.5; }
+.rt [hidden] { display: none !important; }
+.rt h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.rt a { color: var(--act); }
+.rt :focus-visible { outline: 2px solid var(--act); outline-offset: 2px; }
+.rt-small { font-size: 13px; overflow-wrap: anywhere; }
+.rt-muted { color: var(--muted); }
+.rt-ok { color: var(--ok); }
+.rt-bad { color: var(--bad); }
+
+/* cards */
+.rt-card { margin: 0 0 14px; padding: 18px; background: var(--panel); border: 1px solid var(--rule);
+  border-radius: 12px; }
+.rt-card > h2 { margin-bottom: 12px; }
+.rt-card > .rt-small { margin-top: 8px; }
+.rt-card > .rt-small:empty { display: none; }
+.rt-narrow { max-width: 720px; }
+.rt-note { margin: 0 0 14px; padding: 10px 14px; border-radius: 8px; background: var(--mark-weak);
+  color: var(--mark-ink); overflow-wrap: anywhere; }
+.rt-note.rt-err { background: var(--bad-weak); color: var(--ink); }
+.rt-err b { color: var(--bad); }
+
+/* boxes and buttons */
+.rt label, .rt .rt-l { display: block; font-size: 13px; font-weight: 500; color: var(--ink-2); }
+.rt form > * + * { margin-top: 14px; }
+.rt form > .rt-l + .rt-line, .rt label > input, .rt label > textarea { margin-top: 5px; }
+.rt form > .rt-small { margin-top: 8px; }
+.rt input, .rt textarea { width: 100%; height: 36px; padding: 0 11px; border: 1px solid var(--rule); border-radius: 8px;
+  background: var(--field); color: var(--ink); font: inherit; font-size: 14px; font-weight: 400; }
+.rt textarea { display: block; height: auto; min-height: 260px; padding: 9px 11px; line-height: 1.5; resize: vertical; }
+.rt input::placeholder, .rt textarea::placeholder { color: var(--muted); opacity: 1; }
+.rt input:focus, .rt textarea:focus { outline: none; border-color: var(--act); box-shadow: 0 0 0 3px var(--act-weak); }
+.rt-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.rt-line { display: flex; flex-wrap: wrap; gap: 8px; }
+.rt .rt-line > * { margin-top: 0; }
+.rt-line input { flex: 1 1 200px; min-width: 0; }
+.rt button, .rt .rt-btn { display: inline-flex; align-items: center; justify-content: center; height: 36px;
+  padding: 0 14px; border: 1px solid var(--rule); border-radius: 8px; background: var(--panel); color: var(--ink);
+  font: inherit; font-size: 13.5px; font-weight: 500; white-space: nowrap; text-decoration: none; cursor: pointer; }
+.rt button:hover, .rt .rt-btn:hover { background: var(--panel-2); border-color: var(--muted); }
+.rt button:disabled { opacity: .55; cursor: default; }
+.rt button.rt-main { background: var(--act); border-color: var(--act); color: var(--act-ink); font-weight: 600; }
+.rt button.rt-main:hover:not(:disabled) { background: var(--act-hi); border-color: var(--act-hi); }
+.rt button.rt-wide { width: 100%; height: 42px; margin-top: 18px; font-size: 14px; }
+.rt button.rt-link { height: auto; padding: 0; border: 0; background: none; color: inherit; font-size: inherit;
+  text-decoration: underline; }
+.rt button.rt-back { margin-bottom: 10px; padding: 4px 0; color: var(--muted); font-size: 13px; text-decoration: none; }
+.rt button.rt-back:hover { color: var(--ink); }
+
+/* one résumé: what it is for, then its audit or the PDF */
+.rt-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-bottom: 14px; }
+.rt-head > :first-child { flex: 1 1 280px; min-width: 0; }
+.rt-seg { display: inline-flex; gap: 2px; margin-bottom: 14px; padding: 2px; border: 1px solid var(--rule);
+  border-radius: 8px; background: var(--field); }
+.rt .rt-seg button { height: 30px; min-width: 76px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--muted); }
+.rt .rt-seg button:hover { background: var(--panel-2); color: var(--ink); }
+.rt .rt-seg button[aria-selected=true] { background: var(--act-weak); color: var(--act); font-weight: 600; }
+.rt iframe { display: block; width: 100%; border: 0; }
+.rt .rt-audit { min-height: 200px; }
+.rt .rt-pdf { height: calc(100vh - 150px); min-height: 520px; border: 1px solid var(--rule); border-radius: 8px;
+  background: var(--panel); }
+
+/* what should change, and what became of it */
+.rt .rt-short { min-height: 64px; }
+.rt-feedback .rt-line, .rt-short + .rt-line { align-items: center; margin-top: 10px; }
+.rt label.rt-check { display: inline-flex; align-items: center; gap: 8px; font-weight: 400; cursor: pointer; }
+.rt .rt-check input { width: auto; height: auto; margin: 0; flex: none; accent-color: var(--act); }
+.rt-said:empty { display: none; }
+.rt-said .rt-note { margin: 0; }
+.rt-answers { margin: 0 0 14px; padding: 0; list-style: none; }
+.rt-said .rt-answers { margin: 0; }
+.rt-answers li { position: relative; padding: 5px 0 5px 24px; color: var(--ink-2); overflow-wrap: anywhere; }
+.rt-answers li::before { content: "–"; position: absolute; left: 4px; color: var(--muted); font-weight: 700; }
+.rt-answers li.rt-done::before { content: "✓"; color: var(--ok); }
+.rt-answers b { font-weight: 600; color: var(--ink); }
+.rt-versions { align-items: center; margin-bottom: 14px; }
+.rt-versions .rt-seg { margin: 0; flex-wrap: wrap; }
+
+/* what is being done */
+.rt-steps { margin: 0; padding: 0; list-style: none; }
+.rt-steps li { display: grid; grid-template-columns: 22px minmax(0, 1fr); padding: 4px 0; color: var(--muted);
+  overflow-wrap: anywhere; }
+.rt-steps li::before { content: "✓"; color: var(--ok); font-weight: 700; }
+.rt-steps li.rt-now { color: var(--ink); }
+.rt-steps li.rt-now::before { content: ""; width: 9px; height: 9px; margin-top: 6px; border-radius: 50%;
+  background: var(--act); animation: rt-pulse 1.4s infinite; }
+@keyframes rt-pulse { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .rt * { animation: none !important; } }
+
+/* made before: a row = the job, what the checks said, one button */
+.rt .rt-search { max-width: 320px; margin-bottom: 8px; }
+.rt-rows { margin: 0 -18px -18px; padding: 0; list-style: none; }
+.rt-search[hidden] + .rt-rows { margin-top: -18px; }
+.rt-rows li { display: flex; align-items: center; gap: 14px; padding: 11px 18px; border-top: 1px solid var(--rule);
+  cursor: pointer; }
+.rt-rows li:hover { background: var(--panel-2); }
+.rt-search[hidden] + .rt-rows li:first-child { border-top: 0; border-radius: 12px 12px 0 0; }
+.rt-rows li:last-child { border-radius: 0 0 12px 12px; }
+.rt-rows li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.rt-rows b { font-weight: 600; }
+.rt-rows li.rt-none, .rt-rows li.rt-none:hover { padding: 18px; background: none; color: var(--muted);
+  cursor: default; }
+
+/* settings: the model */
+.rt label.rt-pick { display: flex; align-items: baseline; gap: 10px; padding: 9px 0;
+  border-top: 1px solid var(--rule); color: var(--ink); font-size: 14px; cursor: pointer; }
+.rt label.rt-pick:first-child { border-top: 0; padding-top: 0; }
+.rt label.rt-pick:last-child { padding-bottom: 0; }
+.rt .rt-pick input { position: relative; top: 2px; width: auto; height: auto; margin: 0; accent-color: var(--act); }
+.rt-pick > span:first-of-type { flex: 1; min-width: 0; }
+.rt-pick .rt-small { font-weight: 400; }
+
+/* a phone: fingers, not a mouse pointer */
+@media (max-width: 860px) {
+  .rt-card { padding: 14px; }
+  .rt-rows { margin: 0 -14px -14px; }
+  .rt-search[hidden] + .rt-rows { margin-top: -14px; }
+  .rt-rows li { padding: 11px 14px; }
+  .rt .rt-search { max-width: none; }
+  .rt input, .rt textarea { font-size: 16px; }
+  .rt input { height: 42px; }
+  .rt button, .rt .rt-btn { height: 40px; }
+  .rt .rt-seg button { height: 36px; }
+  .rt .rt-pdf { height: 70vh; }
+}
+@media (max-width: 480px) {
+  .rt-line input { flex-basis: 100%; }
+  .rt .rt-line button, .rt .rt-line .rt-btn { flex: 1; }
+  .rt-head .rt-line { flex: 1 1 100%; }
+  .rt-pick span span { display: block; }
+}

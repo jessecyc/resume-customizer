@@ -1,0 +1,12 @@
+# yours, never published: the key, the résumés, what was made
+config/
+resumes/
+tailored_resumes/
+*.pdf
+
+# made by programs
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
