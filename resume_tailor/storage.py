@@ -16,6 +16,7 @@ from .reader import Bullet, Header, Resume, Run, plain, read_resume
 # files of the folder that are no résumé by their name (never read as one)
 NOT_A_RESUME = re.compile(r"transcript|grade.?report|academic.?record|cover.?letter|writing.?sample|portfolio|certificat|"
                           r"diploma|recommendation|reference.?letter", re.I)
+MADE = re.compile(r"^(NOT-APPROVED_)?Resume_(?:\w+_)?([0-9a-f]{6})\.pdf$")              # (audit.pdf_name)
 STOP = set("a an and or of the to in on for by with from as at into its their his her each per that which using used via "
            "across through while enabling including new both two one".split())
 # Every wording of every file is a line of its own and may be chosen. Two of them that tell the SAME achievement never stand
@@ -214,6 +215,13 @@ def find_files(storage: str | Path | list) -> list[Path]:
                    and not p.name.startswith((".", "~"))), key=lambda p: p.name.lower())
 
 
+def made_here(path: Path) -> bool:
+    """A page this program made for one job, saved among the stored résumés: its name holds the beginning of its own sha256.
+    It is a copy of some of your lines, not a résumé of its own."""
+    m = MADE.match(path.name)
+    return bool(m) and (bool(m[1]) or hashlib.sha256(path.read_bytes()).hexdigest().startswith(m[2]))
+
+
 def load(storage: str | Path | list) -> Bank:
     """Every résumé PDF of the folder (or the listed files) -> the bank. A file that is no résumé, or that cannot be read
     with certainty, is left out and named in `skipped` — its text is never used half-read."""
@@ -223,6 +231,9 @@ def load(storage: str | Path | list) -> Bank:
             skipped.append((p.name, "by its name, no résumé"))
             continue
         try:
+            if made_here(p):
+                skipped.append((p.name, "it was made here for one job: only your own résumés are copied from"))
+                continue
             r = read_resume(p)
             wrong, drawn = intake.examine(r)
             if wrong:

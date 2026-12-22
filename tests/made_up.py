@@ -293,7 +293,9 @@ class FakeAI:
         self.asked.append(role)
         if role in ("analysis", "review", "feedback"):
             waiting = self.replies[role]
-            return waiting.pop(0) if len(waiting) > 1 else waiting[0]
+            got = waiting.pop(0) if len(waiting) > 1 else waiting[0]
+            # (pairs judged once are not asked about again: the answer has them only where the form does)
+            return {k: v for k, v in got.items() if k != "pairs" or k in fields} if isinstance(got, dict) else got
         pictures = [_shown.get(hashlib.sha256(base64.b64decode(p["source"]["data"])).hexdigest(), []) for p in parts
                     if p["type"] == "image"]
         typed = [[{"left": self._read(left), "right": self._read(right)} for left, right in rows] for rows in pictures]

@@ -4,14 +4,15 @@ import json
 import re
 import threading
 from dataclasses import replace
+from pathlib import Path
 
 import made_up
 import pytest
 from made_up import FakeAI, POSTING, analysis, fake, review, write_resumes
 from pypdf import PdfReader
 
-from resume_tailor import Job, audit, engine, register, tailor
-from resume_tailor.errors import ModelUnavailable, NoKey, NotApproved, TailorError
+from resume_tailor import Job, audit, auditors, engine, register, tailor
+from resume_tailor.errors import ModelUnavailable, NoKey, NotApproved, TailorError, Unreadable
 from resume_tailor.reader import read_resume
 from resume_tailor.style import gaps_of, white_space
 
@@ -286,3 +287,97 @@ def test_pages_that_did_not_pass_are_counted_for_this_very_job(stored, bank, tmp
             tailor(JOB, stored, tmp_path, claude=ai.claude())
         assert engine.failed(tmp_path, JOB, bank.sha) == n
     assert engine.failed(tmp_path, Job(POSTING + " Now in Boston.", JOB.company, JOB.title, key="job_1"), bank.sha) == 0
+
+
+# ---- what else can happen on a computer -----------------------------------------------------------------------------
+def test_a_line_torn_by_a_power_failure_hides_nothing(tmp_path):
+    """Cut off in the middle of a letter ("—" is three bytes): the lines before and after it count."""
+    for name, row in (("index.jsonl", {"file": "a.pdf", "company": "Kestrel — Labs"}),
+                      ("costs.jsonl", {"day": dt.date.today().isoformat(), "dollars": 1.5, "for": "Kestrel — Labs"})):
+        audit._append(tmp_path / name, row)
+        whole = (tmp_path / name).read_bytes()
+        with open(tmp_path / name, "ab") as fh:
+            fh.write(whole[:whole.index("—".encode()) + 1])
+        audit._append(tmp_path / name, {**row, "file": "b.pdf"})
+    assert [r["file"] for r in audit.index(tmp_path)] == ["a.pdf", "b.pdf"]
+    assert audit.spent_on(tmp_path, dt.date.today()) == 3.0
+
+
+@pytest.mark.parametrize("held", ["the résumé", "a stored résumé"])
+def test_a_file_another_program_holds_says_nothing_about_the_page(stored, bank, tmp_path, monkeypatch, held):
+    r = tailor(JOB, stored, tmp_path, claude=fake(bank).claude())
+    engine._proven.clear()
+    real, busy = Path.read_bytes, [True]
+
+    def read(path):
+        if busy[0] and (path == r.pdf if held == "the résumé" else path.parent.name == "sources"):
+            raise PermissionError(13, "used by another process")
+        return real(path)
+    monkeypatch.setattr(Path, "read_bytes", read)
+    monkeypatch.setattr(engine.time, "sleep", lambda s: None)
+    with pytest.raises(Unreadable):
+        engine.approved(tmp_path, r.pdf.name)
+    with pytest.raises(Unreadable):
+        tailor(JOB, stored, tmp_path, claude=object())
+    busy[0] = False
+    assert engine.approved(tmp_path, r.pdf.name).data == real(r.pdf) and len(audit.index(tmp_path)) == 1
+    r.pdf.unlink()                                                                # (gone is gone: that page is over)
+    with pytest.raises(NotApproved, match="no longer there") as e:
+        engine.approved(tmp_path, r.pdf.name)
+    assert not isinstance(e.value, Unreadable)
+
+
+def test_where_a_reader_ends_a_line_is_no_difference(made, bank):
+    """One printed line typed as two; and words that are not there at all, which nobody sees a second time."""
+    r, ai, _ = made
+    claude, asked = ai.claude(), []
+
+    def reader(change, times=9):
+        def ask(name, system, parts, schema):
+            got = claude.look(name, system, parts, schema)
+            asked.append(name)
+            if "strips" in got and len(asked) <= times:
+                change(got["strips"])
+            return got
+        asked.clear()
+        return ask
+
+    def in_two(strips):
+        for s in strips:
+            s["lines"] = [y for x in s["lines"] for y in (
+                [{"left": x["left"], "right": ""}, {"left": x["right"], "right": ""}] if x["right"] else [x])]
+    seen = auditors.proofread(reader(in_two), r.pdf.read_bytes())
+    assert seen.ok and not seen.settled and len(asked) == 1
+
+    def more(strips):
+        strips[-1]["lines"].insert(1, {"left": "Confidential draft", "right": ""})
+    seen = auditors.proofread(reader(more, times=1), r.pdf.read_bytes())
+    assert seen.ok and len(asked) == 2 and seen.settled[0]["where"] == "Confidential draft"
+    seen = auditors.proofread(reader(more), r.pdf.read_bytes())
+    assert not seen.ok and "Confidential draft" in str(seen.objections)
+
+
+def test_what_another_programs_auditor_finds_twice_is_shown_once_too(stored, bank, tmp_path):
+    first = tailor(JOB, stored, tmp_path, claude=fake(bank).claude())
+    page = engine.approved(tmp_path, first.pdf.name)
+    new = engine.audit_texts(first.folder)[1]
+    ids, lines = _ids(first.record), re.findall(r"(P\d+\.\d+): ", new)
+    assert len(ids) == len(lines)
+    at = next(i for i, x in enumerate(ids) if ids[i + 1:] and ids[i + 1].split(".")[0] == x.split(".")[0]
+              and next(e for e in bank.entries if e.id == x.split(".")[0]).kind == "work")
+    assert engine.told_twice(tmp_path, page, stored, [["P0.0", lines[at]]], "someone") == 0
+    assert engine.told_twice(tmp_path, page, stored, [[lines[at], lines[at + 1]]], "someone") == 1
+    audit.withdraw(first.folder, "told twice")
+    again = tailor(JOB, stored, tmp_path, claude=fake(bank).claude())
+    assert not {ids[at], ids[at + 1]} <= set(_ids(again.record))
+
+
+def test_a_made_page_among_your_resumes_is_no_stored_resume(made, stored, bank, tmp_path):
+    for p in stored.iterdir():
+        (tmp_path / p.name).write_bytes(p.read_bytes())
+    (tmp_path / made[0].pdf.name).write_bytes(made[0].pdf.read_bytes())
+    got = engine.open_storage(tmp_path)[0]
+    assert got.sha == bank.sha and [n for n, _ in got.skipped] == [made[0].pdf.name]
+    mine = tmp_path / "Resume_Water_123abc.pdf"                                   # (your own file with such a name is yours)
+    mine.write_bytes(next(stored.glob("*Water*.pdf")).read_bytes())
+    assert "Resume_Water_123abc" in [r.key for r in engine.open_storage(tmp_path)[0].resumes]

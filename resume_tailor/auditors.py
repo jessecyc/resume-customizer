@@ -131,32 +131,16 @@ def spelled(text: str) -> str:
 def proofread(ask: Ask, pdf: bytes, sheet: witness.Sheet | None = None, name: str = "proofreader") -> Opinion:
     sheet = sheet or witness.look(pdf, picture=False)
     cut = strips(sheet)
-    parts: list = []
-    for i, (top, bottom, _) in enumerate(cut, 1):
-        parts += [f"Strip {i}:", picture(pdf, 200, top, bottom)]
-    parts.append(f"The page is shown in {len(cut)} strips, from top to bottom. Type every printed line of every strip.")
-    schema = _object({"strips": {"type": "array", "items": _object({"strip": {"type": "integer"}, "lines": LINES})}})
-
-    def complete(got: dict) -> list[list[str]]:
-        by = {int(s["strip"]): [f"{x['left']} {x['right']}" for x in s["lines"]] for s in got["strips"]}
-        if sorted(by) != list(range(1, len(cut) + 1)):
-            raise Incomplete(f"strips {sorted(by)} instead of 1 to {len(cut)}")
-        return [by[i] for i in range(1, len(cut) + 1)]
-
-    typed = _asked(ask, name, PROOFREADER, parts, schema, complete)
-    doubts: list[tuple[witness.Row, str]] = []
-    extra: list[str] = []
-    for (_, _, rows), lines in zip(cut, typed):
-        want, got = [spelled(r.text) for r in rows], [s for s in (spelled(x) for x in lines) if s]
-        for op, a, b, c, d in difflib.SequenceMatcher(None, want, got, autojunk=False).get_opcodes():
-            if op == "equal":
-                continue
-            for k in range(max(b - a, d - c)):
-                if a + k < b:
-                    doubts.append((rows[a + k], got[c + k] if c + k < d else ""))
-                else:
-                    extra.append(got[c + k])
+    read = [_compared(rows, lines) for (_, _, rows), lines in zip(cut, _typed(ask, pdf, cut, 200, name))]
     objections, settled = [], []
+    odd = [i for i, (_, more) in enumerate(read) if more]
+    if odd:                                                # (typed as more lines than there are: those strips once more)
+        second = [_compared(cut[i][2], lines) for i, lines in zip(odd, _typed(ask, pdf, [cut[i] for i in odd], 300, name))]
+        for i, now in zip(odd, second):
+            settled += [{"where": x[:70], "what": "typed as a line of its own", "answer": "not there on a second reading"}
+                        for x in read[i][1] if x not in now[1]]
+            read[i] = now
+    doubts, extra = [d for ds, _ in read for d in ds], [x for _, more in read for x in more]
     if extra:                                              # a line more than the text has
         objections += [{"where": x[:70], "what": "the picture shows a line that is not in the text of the page"} for x in extra]
     if len(doubts) > 14:
@@ -174,6 +158,38 @@ def proofread(ask: Ask, pdf: bytes, sheet: witness.Sheet | None = None, name: st
     return Opinion("Proofreader", not objections, f"typed all {n} printed lines from the picture alone: "
                    + (f"{n - len(objections)} agree with the text letter by letter" if objections else
                       "every one agrees with the text letter by letter"), n, objections, settled)
+
+
+def _typed(ask: Ask, pdf: bytes, cut: list, dpi: int, name: str) -> list[list[str]]:
+    """What the reader types of each strip."""
+    parts: list = []
+    for i, (top, bottom, _) in enumerate(cut, 1):
+        parts += [f"Strip {i}:", picture(pdf, dpi, top, bottom)]
+    parts.append(f"The page is shown in {len(cut)} strips, from top to bottom. Type every printed line of every strip.")
+    schema = _object({"strips": {"type": "array", "items": _object({"strip": {"type": "integer"}, "lines": LINES})}})
+
+    def complete(got: dict) -> list[list[str]]:
+        by = {int(s["strip"]): [f"{x['left']} {x['right']}" for x in s["lines"]] for s in got["strips"]}
+        if sorted(by) != list(range(1, len(cut) + 1)):
+            raise Incomplete(f"strips {sorted(by)} instead of 1 to {len(cut)}")
+        return [by[i] for i in range(1, len(cut) + 1)]
+    return _asked(ask, name, PROOFREADER, parts, schema, complete)
+
+
+def _compared(rows: list[witness.Row], lines: list[str]) -> tuple[list[tuple[witness.Row, str]], list[str]]:
+    """-> (the rows that were typed differently, each with what was typed; the lines typed beyond them). Only where a line
+    ends is no difference: "University" and "Portland, ME" typed as two lines stand on one."""
+    want, got = [spelled(r.text) for r in rows], [s for s in (spelled(x) for x in lines) if s]
+    doubts, extra = [], []
+    for op, a, b, c, d in difflib.SequenceMatcher(None, want, got, autojunk=False).get_opcodes():
+        if op == "equal" or " ".join(want[a:b]) == " ".join(got[c:d]):
+            continue
+        for k in range(max(b - a, d - c)):
+            if a + k < b:
+                doubts.append((rows[a + k], got[c + k] if c + k < d else ""))
+            else:
+                extra.append(got[c + k])
+    return doubts, extra
 
 
 def _closer(ask: Ask, pdf: bytes, rows: list[witness.Row], name: str) -> list[str]:

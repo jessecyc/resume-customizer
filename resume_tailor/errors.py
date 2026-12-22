@@ -24,3 +24,8 @@ class NotApproved(TailorError):
     def __init__(self, message: str, folder=None):
         super().__init__(message)
         self.folder = folder
+
+
+class Unreadable(NotApproved):
+    """The kept résumé cannot be opened at this moment (another program holds it): it says nothing about the page, which
+    stays as it is."""

@@ -32,7 +32,7 @@ from typing import Callable
 
 from . import analyst, audit, auditors, feedback, proof, register, witness
 from .checks import run_checks
-from .errors import BadStorage, NotApproved, TailorError
+from .errors import BadStorage, NotApproved, TailorError, Unreadable
 from .planner import Plan, Planner, Scores
 from .reader import plain
 from .render import compose, specs_for
@@ -136,7 +136,8 @@ def failed(out: Path, job: Job, bank_sha: str) -> int:
 
 def approved(out: str | Path, file: str) -> Approved:
     """The kept résumé of this name — if it is the approved one, unchanged, and still proven by your stored files (their
-    copies are kept with it). Raises NotApproved, in plain words, otherwise. Ask this right before handing it to anybody."""
+    copies are kept with it). Raises NotApproved, in plain words, otherwise (Unreadable: it cannot be opened just now). Ask
+    this right before handing it to anybody."""
     out, name = Path(out), Path(file).name
     record = audit.find(out, name)
     if not record:
@@ -146,9 +147,11 @@ def approved(out: str | Path, file: str) -> Approved:
         raise NotApproved(f"{name} is not approved: {record.get('problem') or 'it was made before the audit existed'}", folder)
     path = folder / record["file"]
     try:
-        data = path.read_bytes()
+        data = _bytes(path)
+    except FileNotFoundError as e:
+        raise NotApproved(f"{name} is no longer there", folder) from e
     except OSError as e:
-        raise NotApproved(f"{name} cannot be opened ({type(e).__name__})", folder) from e
+        raise Unreadable(f"{name} cannot be opened now ({type(e).__name__}): is it open in another program?", folder) from e
     print_ = sha(data)
     if print_ != seal.get("sha256") or f"_{print_[:6]}.pdf" not in name:
         raise NotApproved(f"{name} is not the file that was approved: it was changed afterwards", folder)
@@ -160,6 +163,20 @@ def approved(out: str | Path, file: str) -> Approved:
     return Approved(path, data, print_, record, record["text"])
 
 
+def _bytes(path: Path) -> bytes:
+    """(a virus scanner or a synchronising program holds a file for a moment)"""
+    for wait in (0.2, 0.6, None):
+        try:
+            return path.read_bytes()
+        except FileNotFoundError:
+            raise
+        except OSError:
+            if wait is None:
+                raise
+            time.sleep(wait)
+    raise AssertionError
+
+
 def _prove_again(out: Path, record: dict, data: bytes) -> str:
     needed = {**register.CHECKS, **register.PROOF, **register.AUDITORS}
     kept = [register.Check(c["id"], c["ok"], c["detail"], c["looked_at"]) for c in record.get("checks", []) if "id" in c]
@@ -168,8 +185,11 @@ def _prove_again(out: Path, record: dict, data: bytes) -> str:
         return why
     try:
         stored = [(f"{k}.pdf", audit.source(out, v)) for k, v in record["seal"]["sources"].items()]
-    except (OSError, ValueError) as e:
+    except (FileNotFoundError, ValueError) as e:
         return f"the stored résumés it was copied from are no longer there ({e})"
+    except OSError as e:
+        raise Unreadable(f"{record['file']}: the kept copy of a stored résumé cannot be opened now ({type(e).__name__})",
+                         Path(record["folder"])) from e
     checks, _ = proof.prove(data, stored)
     return register.problem(checks, register.PROOF)
 
@@ -270,6 +290,8 @@ def tailor(job: Job, storage: str | Path | list, out: str | Path, claude: analys
         try:
             say("Proving the résumé made earlier for this job once more")
             return _result(kept, approved(out, kept["file"]).path.parent, reused=True)
+        except Unreadable:
+            raise
         except NotApproved as e:
             audit.withdraw(Path(kept["folder"]), str(e))
     if len(f"{job.title} {posting}".strip()) < 40:
@@ -439,16 +461,35 @@ def _audited(claude, pdf: bytes, bank: Bank, stored: list[proof.Paper]) -> list[
 
 
 def _pairs(opinions: list[auditors.Opinion], pdf: bytes, stored: list[proof.Paper], plan: Plan) -> list[tuple[str, str]]:
-    """What the content auditor calls the same achievement, as line ids of the bank (the page's lines are in the plan's order).
+    """What the content auditor calls the same achievement, as line ids of the bank.
     School and skills lines stay: a pair of those is an objection, never a swap."""
-    told = [p for o in opinions for p in o.twice]
+    free = {ln.id for _, ps in plan.sections for p in ps if p.entry.kind in ("work", "project") for ln in p.lines}
+    return _as_ids([p for o in opinions for p in o.twice], pdf, stored, plan.line_ids, free)
+
+
+def _as_ids(told: list, pdf: bytes, stored: list[proof.Paper], line_ids: list[str], free: set[str]) -> list[tuple[str, str]]:
+    """Pairs of printed lines as line ids (the page's lines stand in the order of line_ids)."""
     if not told:
         return []
     lines = proof.as_text(proof.read("the page", pdf, picture=False), stored)[3]
-    ids = dict(zip(lines, plan.line_ids))
-    free = {ln.id for _, ps in plan.sections for p in ps if p.entry.kind in ("work", "project") for ln in p.lines}
+    ids = dict(zip(lines, line_ids))
     pairs = [(ids[a], ids[b]) for a, b in told if a in ids and b in ids]
     return pairs if all(set(p) & free for p in pairs) else []
+
+
+def told_twice(out: str | Path, page: Approved, storage: str | Path | list, told: list, by: str) -> int:
+    """An auditor of another program (auditors.audit_content with its own model) says that lines of this page tell the same
+    achievement twice: no later page holds both. -> how many pairs were noted"""
+    bank = open_storage(storage)[0]
+    if page.record.get("bank") != bank.sha:
+        return 0
+    stored = [proof.read(r.path.name, r.data) for r in bank.resumes]
+    free = {ln.id for e in bank.entries if e.kind in ("work", "project") for ln in e.lines}
+    ids = [x["id"] for s in page.record["shown"] for e in s["entries"] for x in e["lines"]]
+    pairs = _as_ids(told, page.data, stored, ids, free)
+    if pairs:
+        audit.note_pairs(Path(out), bank, {p: True for p in pairs}, by)
+    return len(pairs)
 
 
 def _result(record: dict, folder: Path, reused: bool = False) -> Result:

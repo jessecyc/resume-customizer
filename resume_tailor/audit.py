@@ -107,6 +107,11 @@ def _append(path: Path, row: dict) -> None:
         os.fsync(fh.fileno())
 
 
+def _lines(path: Path) -> list[str]:
+    """(a line cut off in the middle of a letter must not hide the others)"""
+    return path.read_bytes().decode("utf-8", errors="replace").split("\n")
+
+
 def source(root: Path, sha: str) -> bytes:
     """A stored résumé as it was when a page was copied from it — if its content still has that fingerprint."""
     if not re.fullmatch(r"[0-9a-f]{64}", sha or ""):
@@ -270,7 +275,7 @@ def index(root: Path) -> list[dict]:
     stamp = (st.st_mtime_ns, st.st_size)
     if _read.get(str(path), (None,))[0] != stamp:
         rows = []
-        for ln in path.read_text(encoding="utf-8").splitlines():
+        for ln in _lines(path):
             try:
                 rows.append(json.loads(ln))
             except ValueError:                               # (a line cut off by a power failure)
@@ -306,7 +311,7 @@ def spent_on(root: Path, day: dt.date) -> float:
     """Dollars Claude cost on that day (tailorings that ended without a résumé are in costs.jsonl)."""
     total = 0.0
     try:
-        lines = (root / "costs.jsonl").read_text(encoding="utf-8").splitlines()
+        lines = _lines(root / "costs.jsonl")
     except OSError:
         return 0.0
     for ln in lines:
