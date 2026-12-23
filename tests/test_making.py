@@ -1,7 +1,10 @@
 """One job in, one approved résumé out: what is asked, what is kept, what happens when the AI fails or an auditor objects."""
 import datetime as dt
+import itertools
 import json
+import os
 import re
+import shutil
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -11,7 +14,7 @@ import pytest
 from made_up import FakeAI, POSTING, analysis, fake, review, write_resumes
 from pypdf import PdfReader
 
-from resume_tailor import Job, audit, auditors, engine, register, tailor
+from resume_tailor import Job, audit, auditors, disk, engine, proof, register, tailor
 from resume_tailor.errors import ModelUnavailable, NoKey, NotApproved, TailorError, Unreadable
 from resume_tailor.reader import read_resume
 from resume_tailor.style import gaps_of, white_space
@@ -40,7 +43,7 @@ def made(stored, bank, tmp_path_factory):
 def test_other_storages_are_as_good(tmp_path, monkeypatch, which):
     """A typed "•" instead of a drawn square (what most word processors write), and a storage of a single résumé."""
     if which == "round bullets":
-        monkeypatch.setattr(made_up, "STYLE", replace(made_up.STYLE, marker=("char", 49.92, 10.08)))
+        monkeypatch.setattr(made_up, "STYLE", replace(made_up.STYLE, marker=("char", 49.92, 10.08, 0.0, False)))
     folder = write_resumes(tmp_path / "in", names=("Resume_Water",) if which == "one résumé" else tuple(made_up.RESUMES))
     bank = engine.open_storage(folder)[0]
     ai = FakeAI(analysis=analysis(bank, closest="Resume_Water"), review=review())
@@ -183,6 +186,33 @@ def test_one_auditor_objects_and_there_is_no_resume(stored, bank, tmp_path, how,
         engine.approved(tmp_path, rec["file"])
 
 
+@pytest.mark.parametrize("who", ["an auditor of Claude's", "an auditor of the program that uses this package"])
+def test_a_page_an_auditor_refused_is_known_again(stored, bank, tmp_path, who):
+    """The same lines for another job, after a restart: refused at once, with the reason, before anybody looks at it."""
+    bad = {"where": "P1 and P2", "what": "they contradict each other: two schools at one time"}
+    if who == "an auditor of Claude's":
+        with pytest.raises(NotApproved) as e:
+            tailor(JOB, stored, tmp_path, claude=fake(bank, content=lambda text: {"contradictions": [
+                {"a": "P1", "b": "P2", "why": "two schools at one time"}]}).claude())
+        folder = e.value.folder
+    else:
+        folder = tailor(JOB, stored, tmp_path, claude=fake(bank).claude()).folder
+        audit.second_opinion(folder, [auditors.Opinion("Résumé Auditor", False, "", 9, [bad])], False, "someone")
+        audit.withdraw(folder, "refused")
+    audit._read.clear()
+    ai = fake(bank)
+    with pytest.raises(NotApproved, match="exactly this page was refused before: .*two schools at one time") as e:
+        tailor(replace(JOB, company="Another Employer", key="job_2"), stored, tmp_path, claude=ai.claude())
+    assert ai.asked == ["analysis"] and e.value.folder == folder and len(audit.records(tmp_path)) == 1
+    fewer = [p for p in stored.glob("*.pdf") if "Site" not in p.name]                    # (other stored files: another matter)
+    assert tailor(JOB, fewer, tmp_path, claude=fake(bank, analysis=analysis(engine.open_storage(fewer)[0])).claude()).record["approved"]
+
+
+def test_an_auditor_that_could_not_look_refused_nothing():
+    broken = auditors.Opinion("Résumé Auditor", False, "it broke down", 0, [{"where": "", "what": "no answer"}]).as_dict()
+    assert audit.objection({"auditors": [broken], "second_opinion": {"ok": None, "opinions": [broken]}}) == ""
+
+
 def test_a_doubt_a_fresh_look_does_not_share_is_noted_not_final(stored, bank, tmp_path):
     ai = fake(bank, faults={"spacing": "uneven"}, confirms=False)
     r = tailor(JOB, stored, tmp_path, claude=ai.claude())
@@ -197,22 +227,80 @@ def test_an_auditor_that_leaves_something_out_is_no_approval(stored, bank, tmp_p
     assert not any(r["approved"] for r in audit.records(tmp_path))
 
 
-def test_an_achievement_the_auditor_finds_twice_is_shown_once(stored, bank, tmp_path):
-    """The two lines are never put on one page again, now and later."""
-    first = tailor(JOB, stored, tmp_path / "a", claude=fake(bank).claude())
-    e = next(e for s in first.record["shown"] for e in s["entries"] if len(e["lines"]) > 1 and s["section"].startswith("PROF"))
-    pair = {x["id"] for x in e["lines"][:2]}
-    n = sum(len(s["entries"]) for s in first.record["shown"][:2]) + 1
+def _pair(bank, record, together: bool) -> list[str]:
+    """Two lines of jobs and projects on this page that one stored résumé shows together, or none does."""
+    free = [i for i in _ids(record) if any(i == ln.id for e in bank.entries if e.kind in ("work", "project") for ln in e.lines)]
+    return next([a, b] for a, b in itertools.combinations(free, 2) if bank.together(a, b) == together)
 
-    def twice(text):
+
+def _twice(bank, pair):
+    """A content auditor that calls these two lines the same achievement, wherever it sees both."""
+    def said(text):
         page = text.split("<new_page>")[1]
-        ids = [re.search(r"(P\d+\.\d+): .{0,6}" + re.escape(x["text"][:40]), page) for x in e["lines"][:2]]
+        ids = [re.search(r"(P\d+\.\d+): .{0,6}" + re.escape(bank.line(i).text[:40]), page) for i in pair]
         return {"told_twice": [{"a": ids[0][1], "b": ids[1][1], "why": "the same work"}]} if all(ids) else {}
-    ai = fake(bank, content=twice)
+    return said
+
+
+def test_an_achievement_the_auditor_finds_twice_is_shown_once(made, stored, bank, tmp_path):
+    """The two lines are never put on one page again, now and later."""
+    pair = _pair(bank, made[0].record, together=False)
+    ai = fake(bank, content=_twice(bank, pair))
     r = tailor(JOB, stored, tmp_path / "b", claude=ai.claude())
-    assert n and r.record["approved"] and not pair <= set(_ids(r.record)) and ai.asked.count("content auditor") >= 2
+    assert r.record["approved"] and not set(pair) <= set(_ids(r.record)) and ai.asked.count("content auditor") >= 2
     again = tailor(Job(POSTING, "Another Employer", "Intern", key="job_2"), stored, tmp_path / "b", claude=fake(bank).claude())
-    assert not pair <= set(_ids(again.record))
+    assert not set(pair) <= set(_ids(again.record))
+
+
+def test_a_heading_and_a_line_the_auditor_calls_one_thing_stop_the_page(made, stored, bank, tmp_path):
+    """Like two lines — unless one of your files shows that heading and that line."""
+    yours = [proof.read(p.name, p.read_bytes(), picture=False) for p in sorted(stored.glob("*.pdf"))]
+    texts = proof.as_text(proof.read("the page", made[0].pdf.read_bytes(), picture=False), yours)
+    pairs = {bool(texts[4][e] & texts[4][i]): (e, i) for e in texts[2] for i in texts[3] if i.partition(".")[0] != e}
+
+    def told(together: bool) -> dict:
+        entry, line = pairs[together]
+        return {"told_twice": [{"a": entry, "b": line, "why": "the line says again what that heading says"}]}
+    for together in (True, False):
+        answer = {"entries": [{"id": i, "belongs": True, "problem": ""} for i in texts[2]], "contradictions": [], "unfinished": []}
+        seen = auditors.audit_content(lambda *_a, **_k: {**answer, **told(together)}, *texts)
+        assert seen.ok == together and bool(seen.settled) == together and not seen.twice
+    with pytest.raises(NotApproved, match="says again what that heading says"):
+        tailor(JOB, stored, tmp_path, claude=fake(bank, content=told(False)).claude())
+    assert not any(r["approved"] for r in audit.records(tmp_path))
+
+
+def test_two_lines_your_own_resume_shows_together_are_two_achievements(made, stored, bank, tmp_path):
+    """No auditor's word against it: neither an objection nor a note, and a note that is there already does not count."""
+    pair = _pair(bank, made[0].record, together=True)
+    ai = fake(bank, content=_twice(bank, pair))
+    r = tailor(JOB, stored, tmp_path, claude=ai.claude())
+    said = next(o for o in r.record["auditors"] if o["auditor"] == "Content auditor")
+    assert r.record["approved"] and set(pair) <= set(_ids(r.record)) and ai.asked.count("content auditor") == 1
+    assert said["ok"] and re.fullmatch(r"your own résumé Resume_\w+ shows both", said["settled"][0]["answer"])
+    audit.note_pairs(tmp_path, bank, {frozenset(pair): True}, "an auditor")
+    assert not audit.judged(tmp_path, bank)
+    marks = "+".join(sorted(audit._text_mark(bank.line(i).text) for i in pair))
+    (tmp_path / "pairs.json").write_text(json.dumps({marks: {"same": True}}), encoding="utf-8")          # (an old note)
+    assert not audit.judged(tmp_path, bank)
+
+
+def test_one_line_printed_twice_is_no_line_of_yours(made, stored):
+    """(settled is only what stands on your résumé as two lines)"""
+    yours = [proof.read(p.name, p.read_bytes(), picture=False) for p in sorted(stored.glob("*.pdf"))]
+    page = proof.read("the page", made[0].pdf.read_bytes(), picture=False)
+    items = page.blocks[-1].items
+    for ok in (True, False):
+        items += [] if ok else [items[0]]
+        texts = proof.as_text(page, yours)
+        a, b = texts[3][-len(items)], texts[3][-1]
+
+        def ask(*_a, **_k):
+            return {"entries": [{"id": i, "belongs": True, "problem": ""} for i in texts[2]], "contradictions": [],
+                    "unfinished": [],
+                    "told_twice": [{"a": a, "b": b, "why": "the same"}]}
+        seen = auditors.audit_content(ask, *texts)
+        assert seen.ok == ok and bool(seen.twice) != ok and bool(seen.settled) == ok
 
 
 # ---- when the AI cannot answer -------------------------------------------------------------------------------------
@@ -327,6 +415,181 @@ def test_a_file_another_program_holds_says_nothing_about_the_page(stored, bank, 
     assert not isinstance(e.value, Unreadable)
 
 
+def _held(monkeypatch, which, times=1):
+    """A program that holds the files for which(path) is true, for so many tries to read them. -> how often it still will"""
+    real, left = Path.read_bytes, [times]
+
+    def read(path):
+        if left[0] and which(path):
+            left[0] -= 1
+            raise PermissionError(13, "used by another process")
+        return real(path)
+    monkeypatch.setattr(Path, "read_bytes", read)
+    monkeypatch.setattr(disk.time, "sleep", lambda s: None)
+    return left
+
+
+def test_a_stored_resume_that_is_held_is_waited_for_and_never_left_out(stored, bank, tmp_path, monkeypatch):
+    """(a page made from two of your three résumés is another page, and all that was kept seemed to be of another storage)"""
+    engine._cache.clear()
+    left = _held(monkeypatch, lambda p: p.name == "Resume_Site.pdf", 2)
+    assert engine.open_storage(stored)[0].sha == bank.sha and left == [0]
+    engine._cache.clear()
+    left[0] = 99
+    ai = fake(bank)
+    for _ in range(2):                                                               # (nor is what was read kept for later)
+        with pytest.raises(Unreadable, match=r"Resume_Site.pdf cannot be opened just now"):
+            tailor(JOB, stored, tmp_path, claude=ai.claude())
+    left[0] = 0
+    assert not ai.asked and engine.open_storage(stored)[0].sha == bank.sha
+
+
+def test_what_was_paid_for_is_kept_though_a_program_holds_it_for_a_moment(stored, bank, tmp_path, monkeypatch):
+    real, left, waits = os.replace, [2], []
+
+    def held(a, b):
+        if left[0] and Path(a).is_dir():
+            left[0] -= 1
+            raise PermissionError(13, "used by another process")
+        real(a, b)
+    _held(monkeypatch, lambda p: p.name.startswith("Resume_Northwind"), 2)
+    monkeypatch.setattr(disk.os, "replace", held)
+    monkeypatch.setattr(disk.time, "sleep", waits.append)
+    r = tailor(JOB, stored, tmp_path, claude=fake(bank).claude())
+    assert r.record["approved"] and waits[:2] == [0.1, 0.3] and len(waits) == 4
+    left[0] = 99                                                                     # held for good: nothing half-written stays
+    with pytest.raises(PermissionError):
+        tailor(replace(JOB, key="job_2"), stored, tmp_path, claude=fake(bank).claude())
+    assert not list(tmp_path.glob(".part-*")) and engine.failed(tmp_path, replace(JOB, key="job_2"), bank.sha) == 1
+
+
+def test_a_page_that_cannot_be_read_back_just_now_stays(stored, bank, tmp_path, monkeypatch):
+    left = _held(monkeypatch, lambda p: p.name.startswith("Resume_Northwind"), 99)
+    with pytest.raises(Unreadable, match="cannot be opened just now"):
+        tailor(JOB, stored, tmp_path, claude=fake(bank).claude())
+    left[0] = 0
+    assert tailor(JOB, stored, tmp_path, claude=object()).record["approved"]
+
+
+def test_a_file_is_hashed_once_for_each_state_of_it(tmp_path, monkeypatch):
+    f, read, real = tmp_path / "a.pdf", [], Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes", lambda p: read.append(p) or real(p))
+    for text in (b"one", b"another"):
+        f.write_bytes(text)
+        assert disk.sha(f) == disk.sha(f) == engine.sha(text)
+    assert read == [f, f]
+
+
+def test_a_folder_that_was_never_finished_is_cleared_away(tmp_path):
+    old, new, mine = (tmp_path / n for n in (f".part-{'a' * 32}", f".part-{'b' * 32}", ".part-of my papers"))
+    for p in (old, new, mine):
+        p.mkdir()
+        (p / "x.pdf").write_bytes(b"x")
+    for p in (old, mine):
+        os.utime(p, (1, 1))
+    audit.can_write(tmp_path)
+    assert {p.name for p in tmp_path.iterdir()} == {new.name, mine.name}             # (new: another page is being made)
+
+
+@pytest.mark.parametrize("error", [OSError(28, "No space left on device"), PermissionError(13, "Permission denied")])
+def test_nothing_is_paid_for_where_nothing_can_be_saved(stored, bank, tmp_path, monkeypatch, error):
+    r = tailor(JOB, stored, tmp_path, claude=fake(bank).claude())
+    real, ai = audit._put, fake(bank)
+
+    def full(path, data):
+        if len(data) >= audit.NEEDED:
+            raise error
+        real(path, data)
+    monkeypatch.setattr(audit, "_put", full)
+    for do in (lambda: tailor(replace(JOB, key="job_2"), stored, tmp_path, claude=ai.claude()),
+               lambda: engine.revise(r.pdf.name, "shorter", stored, tmp_path, claude=ai.claude())):
+        with pytest.raises(TailorError, match=f"Nothing can be saved in the folder .*{error.strerror}"):
+            do()
+    assert not ai.asked and not list(tmp_path.glob(".part-*"))
+
+
+@pytest.mark.parametrize("name", ["index.jsonl", "costs.jsonl"])
+def test_nothing_is_paid_for_where_the_lists_cannot_be_written(stored, bank, tmp_path, name):
+    """(a page they do not name is never found again: every job paid for one more)"""
+    tailor(JOB, stored, tmp_path, claude=fake(bank).claude())
+    ai = fake(bank)
+    (tmp_path / name).chmod(0o444)
+    try:
+        with pytest.raises(TailorError, match="Nothing can be saved in the folder .* a file in it protected"):
+            tailor(replace(JOB, key="job_2"), stored, tmp_path, claude=ai.claude())
+    finally:
+        (tmp_path / name).chmod(0o666)
+    assert not ai.asked and tailor(replace(JOB, key="job_2"), stored, tmp_path, claude=ai.claude()).record["approved"]
+
+
+def test_a_record_that_is_held_for_a_moment_is_changed_all_the_same(stored, bank, tmp_path, monkeypatch):
+    r, real, left = tailor(JOB, stored, tmp_path, claude=fake(bank).claude()), os.replace, [2]
+
+    def held(a, b):
+        if left[0] and Path(b).name == "tailor.json":
+            left[0] -= 1
+            raise PermissionError(13, "used by another process")
+        real(a, b)
+    monkeypatch.setattr(disk.os, "replace", held)
+    monkeypatch.setattr(disk.time, "sleep", lambda s: None)
+    audit.withdraw(r.folder, "the dates are wrong")
+    assert left == [0] and "the dates are wrong" in audit.record(tmp_path, r.folder.name)["problem"]
+    assert not list(r.folder.glob(".tailor.json.*"))
+
+
+def test_a_cost_that_cannot_be_written_down_counts_all_the_same(tmp_path, monkeypatch):
+    today = dt.date.today()
+    audit.note_cost(tmp_path, 1.5, "one")
+    monkeypatch.setattr(audit, "_append", lambda *_a: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    audit.note_cost(tmp_path, 2.0, "two")
+    assert audit.spent_on(tmp_path, today) == 3.5
+    (tmp_path / "costs.jsonl").unlink()
+    assert audit.spent_on(tmp_path, today) == 3.5 and audit.spent_on(tmp_path, today - dt.timedelta(1)) == 0
+
+
+def test_a_proof_that_breaks_down_says_nothing_about_the_page(made, stored, monkeypatch):
+    r, _, out = made
+    engine._proven.clear()
+    real, left = proof.witness.mismatch, [1]
+
+    def short_of_memory(sheet, *a, **k):
+        if left[0]:
+            left[0] -= 1
+            raise MemoryError
+        return real(sheet, *a, **k)
+    monkeypatch.setattr(proof.witness, "mismatch", short_of_memory)
+    assert engine.approved(out, r.pdf.name).data and left == [0]                     # (looked at once more)
+    engine._proven.clear()
+    left[0] = 99
+    with pytest.raises(Unreadable, match="could not be proven just now"):
+        engine.approved(out, r.pdf.name)
+    with pytest.raises(Unreadable):
+        tailor(JOB, stored, out, claude=object())
+    left[0] = 0
+    assert not engine._proven and engine.approved(out, r.pdf.name).data and audit.index(out)[-1]["approved"]
+
+
+def test_every_try_that_was_paid_for_in_vain_is_counted(stored, bank, tmp_path):
+    """Also where no page came of it: an auditor that never answers cannot be paid for again and again."""
+    for n in (1, 2):
+        with pytest.raises(ModelUnavailable):
+            tailor(JOB, stored, tmp_path, claude=fake(bank, content=lambda text: {"entries": []}).claude())
+        assert engine.failed(tmp_path, JOB, bank.sha) == n and not audit.records(tmp_path)
+    assert engine.failed(tmp_path, replace(JOB, key="job_2"), bank.sha) == 0
+    with pytest.raises(NoKey):                                                       # (nothing was asked: nothing was paid)
+        tailor(replace(JOB, key="job_2"), stored, tmp_path, claude=FakeAI(analysis=(401, "authentication_error", "no")).claude())
+    tailor(replace(JOB, key="job_2"), stored, tmp_path, claude=fake(bank).claude())
+    assert engine.failed(tmp_path, replace(JOB, key="job_2"), bank.sha) == 0
+
+
+def test_a_page_whose_folder_is_gone_is_withdrawn_all_the_same(stored, bank, tmp_path):
+    r = tailor(JOB, stored, tmp_path, claude=fake(bank).claude())
+    shutil.rmtree(r.folder)
+    audit.withdraw(r.folder, "it is gone")
+    audit.withdraw(tmp_path / "never there", "no such page")
+    assert engine.find_kept(tmp_path, JOB, bank.sha) is None and engine.failed(tmp_path, JOB, bank.sha) == 1
+
+
 def test_where_a_reader_ends_a_line_is_no_difference(made, bank):
     """One printed line typed as two; and words that are not there at all, which nobody sees a second time."""
     r, ai, _ = made
@@ -356,6 +619,57 @@ def test_where_a_reader_ends_a_line_is_no_difference(made, bank):
     seen = auditors.proofread(reader(more), r.pdf.read_bytes())
     assert not seen.ok and "Confidential draft" in str(seen.objections)
 
+    def slip(strips):
+        for s in strips:
+            for x in s["lines"]:
+                x["left"], x["right"] = (x[k].replace("38%", "88%").replace("Dec. 2025", "Dec 2025") for k in ("left", "right"))
+    seen = auditors.proofread(reader(lambda s: (slip(s), in_two(s)), times=1), r.pdf.read_bytes())
+    assert seen.ok and asked == ["proofreader"] * 2 and len(seen.settled) >= 2       # (a slip beside such a line is one doubt)
+    assert all("88%" in x["what"] or "Dec 2025" in x["what"] for x in seen.settled)
+
+    def beside(strips):
+        slip(strips)
+        next(s for s in strips if "88%" in str(s))["lines"].append({"left": "Page 1", "right": ""})
+    seen = auditors.proofread(reader(beside, times=1), r.pdf.read_bytes())           # (every doubt that was settled is named)
+    said = {x["answer"]: x["what"] for x in seen.settled if "88%" in x["what"] or x["where"] == "Page 1"}
+    assert seen.ok and "88%" in said["typed exactly as the text on a second reading"] and "not there on a second reading" in said
+
+
+@pytest.mark.parametrize("how, objects", [
+    (lambda rows: rows, False), (lambda rows: [" ".join(rows)], False), (lambda rows: " ".join(rows).split(), False),
+    (lambda rows: [rows[1], rows[0], *rows[2:]], True), (lambda rows: [rows[0], rows[0], *rows[1:]], True),
+    (lambda rows: [*rows, "Page 1"], True), (lambda rows: [rows[0] + " draft", *rows[1:]], True),
+    (lambda rows: ["draft", rows[0].replace("a", "e"), *rows[1:]], True),
+    (lambda rows: [rows[0], "a line of its own that slips", rows[1].replace("e", "a"), *rows[2:]], True)])
+def test_what_a_reader_types_beyond_the_text_is_never_overlooked(made, how, objects):
+    """However it cuts the lines. (Something it types too much is a line that is not in the text; the rest is a doubt.)"""
+    rows = proof.witness.look(made[0].pdf.read_bytes(), picture=False).rows[2:7]
+    doubts, extra = auditors._compared(rows, how([r.text for r in rows]))
+    assert bool(extra) == objects and (doubts == [] or objects)
+    for i, r in enumerate(rows):                             # one word of one row read differently: a doubt about this row
+        lines = [x.text for x in rows]
+        first, *rest = lines[i].split()
+        lines[i] = " ".join([first + "x", *rest])
+        doubts, extra = auditors._compared(rows, how(lines))
+        assert (r, auditors.spelled(lines[i])) in doubts if not objects else any(x is r for x, _ in doubts) or extra
+
+
+def test_words_that_repeat_what_stands_beside_them_are_seen(made):
+    """The end of a row printed once more below it, the beginning above it: it was put down as a slip in the good row, and
+    a closer look at that row cleared it. And a lost word that the row above ends with is a doubt about both rows."""
+    rows = proof.witness.look(made[0].pdf.read_bytes(), picture=False).rows
+    lines = [r.text for r in rows]
+    for i, x in enumerate(lines):
+        for n in (1, 2, 3):
+            if len(x.split()) > n:
+                for at, more in ((i + 1, x.split()[-n:]), (i, x.split()[:n])):
+                    assert auditors._compared(rows, [*lines[:at], " ".join(more), *lines[at:]])[1], (x, more)
+        assert auditors._compared(rows, [*lines[:i], x, *lines[i:]])[1]
+    two = [replace(rows[0], cells=[replace(rows[0].cells[0], text=x)])
+           for x in ("Weekly numbers for the team in Python", "Python pipelines tested by hand", "by three people")]
+    doubts, extra = auditors._compared(two, [two[0].text, "pipelines tested by hand", two[2].text])
+    assert [r for r, _ in doubts] == two[:2] and not extra
+
 
 def test_what_another_programs_auditor_finds_twice_is_shown_once_too(stored, bank, tmp_path):
     first = tailor(JOB, stored, tmp_path, claude=fake(bank).claude())
@@ -363,21 +677,29 @@ def test_what_another_programs_auditor_finds_twice_is_shown_once_too(stored, ban
     new = engine.audit_texts(first.folder)[1]
     ids, lines = _ids(first.record), re.findall(r"(P\d+\.\d+): ", new)
     assert len(ids) == len(lines)
-    at = next(i for i, x in enumerate(ids) if ids[i + 1:] and ids[i + 1].split(".")[0] == x.split(".")[0]
-              and next(e for e in bank.entries if e.id == x.split(".")[0]).kind == "work")
-    assert engine.told_twice(tmp_path, page, stored, [["P0.0", lines[at]]], "someone") == 0
-    assert engine.told_twice(tmp_path, page, stored, [[lines[at], lines[at + 1]]], "someone") == 1
+    pair, yours = _pair(bank, first.record, together=False), _pair(bank, first.record, together=True)
+    told = lambda *of: engine.told_twice(tmp_path, page, stored, [[lines[ids.index(i)] for i in of]], "someone")       # noqa: E731
+    assert engine.told_twice(tmp_path, page, stored, [["P0.0", lines[3]]], "someone") == 0
+    assert told(*yours) == 0 and told(*pair) == 1
     audit.withdraw(first.folder, "told twice")
     again = tailor(JOB, stored, tmp_path, claude=fake(bank).claude())
-    assert not {ids[at], ids[at + 1]} <= set(_ids(again.record))
+    assert not set(pair) <= set(_ids(again.record))
 
 
 def test_a_made_page_among_your_resumes_is_no_stored_resume(made, stored, bank, tmp_path):
     for p in stored.iterdir():
         (tmp_path / p.name).write_bytes(p.read_bytes())
-    (tmp_path / made[0].pdf.name).write_bytes(made[0].pdf.read_bytes())
-    got = engine.open_storage(tmp_path)[0]
-    assert got.sha == bank.sha and [n for n, _ in got.skipped] == [made[0].pdf.name]
+    page = made[0].pdf
+    for name in (page.name, page.stem + " (1).pdf", page.stem + " - Copy.pdf", "Copy of " + page.name.upper(), page.name.lower()):
+        (tmp_path / name).write_bytes(page.read_bytes())
+        got = engine.open_storage(tmp_path)[0]
+        assert got.sha == bank.sha and [n for n, _ in got.skipped] == [name]
+        (tmp_path / name).unlink()
+    (tmp_path / "Mara for Northwind.pdf").write_bytes(page.read_bytes())             # (known by its content, where it was kept)
+    assert len(engine.open_storage(tmp_path)[0].resumes) == 4
+    assert engine.open_storage(tmp_path, made[2])[0].sha == bank.sha == engine.open_storage(tmp_path, made[2])[0].sha
+    assert tailor(JOB, tmp_path, made[2], claude=object()).pdf == page
+    (tmp_path / "Mara for Northwind.pdf").unlink()
     mine = tmp_path / "Resume_Water_123abc.pdf"                                   # (your own file with such a name is yours)
     mine.write_bytes(next(stored.glob("*Water*.pdf")).read_bytes())
     assert "Resume_Water_123abc" in [r.key for r in engine.open_storage(tmp_path)[0].resumes]

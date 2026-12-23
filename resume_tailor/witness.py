@@ -33,8 +33,8 @@ class Glyph:
     ch: str
     x: float                       # where it is set (its origin), points from the left
     y: float                       # its baseline, points from the top
-    x0: float                      # its box
-    x1: float
+    x0: float                      # its box …
+    x1: float                      # … up to where the next sign would be set (see _end)
     size: float
     font: str
     bold: bool
@@ -96,7 +96,13 @@ class Sheet:
     picture: object = None         # PIL image (grey), SCALE points per point
     notes: list[str] = field(default_factory=list)
 
+    @property
+    def scale(self) -> tuple[float, float]:
+        """Picture points per point, across and down: a picture has whole ones, so an A4 page is stretched a little."""
+        return self.picture.width / self.width, self.picture.height / self.height
 
+
+@functools.lru_cache(maxsize=None)
 def family(font: str) -> str:
     """"ABCDEE+Calibri-Bold" -> "carlito" (the family as it is seen)."""
     name = re.sub(r"[^a-z]", "", re.split(r"[-,]", font.split("+")[-1].lower())[0])
@@ -106,7 +112,12 @@ def family(font: str) -> str:
 
 def has_face(g: Glyph) -> bool:
     """Is its very font here (not only one with the same widths), so that it can be drawn again exactly?"""
-    name = re.sub(r"[^a-z]", "", re.split(r"[-,]", g.font.split("+")[-1].lower())[0])
+    return _exact(g.font)
+
+
+@functools.lru_cache(maxsize=None)
+def _exact(font: str) -> bool:
+    name = re.sub(r"[^a-z]", "", re.split(r"[-,]", font.split("+")[-1].lower())[0])
     return re.sub(r"(regular|bold|italic)+$", "", name) in EXACT
 
 
@@ -122,9 +133,11 @@ def _floats(n: int):
 
 
 def _glyphs(raw, textpage, height: float) -> list[Glyph]:
-    out = []
+    out, same = [], {}                                       # same: what all signs of one piece of text have in common
     for i in range(raw.FPDFText_CountChars(textpage)):
         code = raw.FPDFText_GetUnicode(textpage, i)
+        if raw.FPDFText_IsHyphen(textpage, i) == 1:
+            code = ord("-")                                 # (at the end of a row pdfium gives it a sign of its own)
         ch = chr(code) if code else "\ufffd"
         if raw.FPDFText_IsGenerated(textpage, i) == 1 or ch.isspace() or not ch.isprintable() and code < 32:
             continue                                        # (spaces are found from the distances, see _cell)
@@ -132,26 +145,51 @@ def _glyphs(raw, textpage, height: float) -> list[Glyph]:
         raw.FPDFText_GetCharOrigin(textpage, i, ox, oy)
         box = raw.FS_RECTF()
         raw.FPDFText_GetLooseCharBox(textpage, i, box)
-        flags = ctypes.c_int()
-        n = raw.FPDFText_GetFontInfo(textpage, i, None, 0, flags)
-        buf = ctypes.create_string_buffer(max(n, 1))
-        raw.FPDFText_GetFontInfo(textpage, i, buf, n, flags)
-        font = buf.value.decode("utf-8", "replace")
-        rgba = [ctypes.c_uint() for _ in range(4)]
-        raw.FPDFText_GetFillColor(textpage, i, *rgba)
         matrix = raw.FS_MATRIX()
         raw.FPDFText_GetMatrix(textpage, i, matrix)
         obj = raw.FPDFText_GetTextObject(textpage, i)
-        mode = raw.FPDFTextObj_GetTextRenderMode(obj) if obj else 0
-        low = font.lower()
-        size = raw.FPDFText_GetFontSize(textpage, i) * abs(matrix.d or 1.0)
+        piece = ctypes.cast(obj, ctypes.c_void_p).value or -i
+        if piece not in same:
+            same[piece] = _dress(raw, textpage, i, obj)
+        font, bold, italic, color, alpha, painted = same[piece]
+        given = raw.FPDFText_GetFontSize(textpage, i)
+        size = given * abs(matrix.d or 1.0)
+        end = _end(raw, obj, code, given * abs(matrix.a or 1.0), ox.value, box.right)
         out.append(Glyph(
-            ch=ch, x=ox.value, y=height - oy.value, x0=box.left, x1=box.right, size=round(size, 2), font=font,
-            bold=bool(re.search(r"bold|black|heavy", low)), italic=bool(re.search(r"ital|obliq", low)),
-            color=tuple(v.value for v in rgba[:3]), alpha=rgba[3].value, painted=mode in (0, 2),
+            ch=ch, x=ox.value, y=height - oy.value, x0=box.left, x1=end, size=round(size, 2), font=font,
+            bold=bold, italic=italic, color=color, alpha=alpha, painted=painted,
             turned=abs(matrix.b) > 1e-3 or abs(matrix.c) > 0.35 or matrix.a <= 0 or matrix.d <= 0,
             guessed=raw.FPDFText_HasUnicodeMapError(textpage, i) == 1 or not code))
     return out
+
+
+def _dress(raw, textpage, i: int, obj) -> tuple[str, bool, bool, tuple[int, int, int], int, bool]:
+    """The font, bold, italic, colour, how solid, and painted at all, of a sign."""
+    flags = ctypes.c_int()
+    n = raw.FPDFText_GetFontInfo(textpage, i, None, 0, flags)
+    buf = ctypes.create_string_buffer(max(n, 1))
+    raw.FPDFText_GetFontInfo(textpage, i, buf, n, flags)
+    font = buf.value.decode("utf-8", "replace")
+    rgba = [ctypes.c_uint() for _ in range(4)]
+    raw.FPDFText_GetFillColor(textpage, i, *rgba)
+    mode, low = raw.FPDFTextObj_GetTextRenderMode(obj) if obj else 0, font.lower()
+    return (font, bool(re.search(r"bold|black|heavy", low)), bool(re.search(r"ital|obliq", low)), tuple(v.value for v in rgba[:3]),
+            rgba[3].value, mode in (0, 2))
+
+
+LEANS = 0.25                       # share of the size by which the ink of a slanted sign may go on after its end
+
+
+def _end(raw, obj, code: int, size: float, x: float, right: float) -> float:
+    """Where a sign ends: x + the width its font gives it. The box pdfium names (right) goes on to the end of the ink where that
+    is farther: a slanted 7 leans over the right edge although it is set exactly at it, and an f over the space behind it. (A
+    sign that several letters share, like "fi", ends with its box.)"""
+    wide = ctypes.c_float()
+    if obj and raw.FPDFFont_GetGlyphWidth(raw.FPDFTextObj_GetFont(obj), code, size, wide) and wide.value > 0:
+        end = x + wide.value
+        if end <= right + 0.01 and right - end < LEANS * size:
+            return end
+    return right
 
 
 def _cell(glyphs: list[Glyph]) -> Cell:
@@ -210,8 +248,28 @@ def _shapes(raw, page, height: float) -> list[Shape]:
             if raw.FPDFPath_CountSegments(obj) in (4, 5):
                 kind = "rect"
         left, bottom, right, top = (v.value for v in box)
+        if kind == "path" and line.value and not how.value and (seen := _pen(raw, obj)):
+            kind, (left, bottom, right, top) = "rect", seen
+            raw.FPDFPageObj_GetStrokeColor(obj, *rgba)
         out.append(Shape(kind, left, height - top, right, height - bottom, tuple(v.value for v in rgba), i))
     return out
+
+
+def _pen(raw, obj) -> tuple[float, float, float, float] | None:
+    """A level line drawn with a pen from one point to another is the same bar to the eye as a filled one: its ends, and the
+    pen's width around it (left, bottom, right, top). (The bounds pdfium names for it are wider than its ink.)"""
+    if raw.FPDFPath_CountSegments(obj) != 2 or raw.FPDFPageObj_GetDashCount(obj) > 0:
+        return None
+    wide, m, points = ctypes.c_float(), raw.FS_MATRIX(), []
+    raw.FPDFPageObj_GetStrokeWidth(obj, wide)
+    raw.FPDFPageObj_GetMatrix(obj, m)
+    for n in range(2):
+        x, y = ctypes.c_float(), ctypes.c_float()
+        raw.FPDFPathSegment_GetPoint(raw.FPDFPath_GetPathSegment(obj, n), x, y)
+        points.append((m.a * x.value + m.c * y.value + m.e, m.b * x.value + m.d * y.value + m.f))
+    (x0, y0), (x1, y1) = sorted(points)
+    half = wide.value * abs(m.d or 1.0) / 2
+    return (x0, y0 - half, x1, y0 + half) if abs(y0 - y1) < 0.05 and half > 0 else None
 
 
 def _links(raw, doc, page, height: float):
@@ -259,60 +317,96 @@ def _face(family_: str, bold: bool, italic: bool, size: float):
                               layout_engine=ImageFont.Layout.BASIC)
 
 
+JOINED = {v: k for k, v in LIGATURES.items()}
+
+
+def joined(glyphs: list[Glyph]) -> list[tuple[str, list[Glyph]]]:
+    """The signs as they were set: letters that share one place are one joined sign ("ff" in Carlito). -> [(what to draw, its letters)]
+    (One that no font here can draw alone, like a joined "ti", is drawn letter by letter, and seen as a difference.)"""
+    out: list[tuple[str, list[Glyph]]] = []
+    for g in glyphs:
+        if out and (g.x, g.y, g.font) == (out[-1][1][0].x, out[-1][1][0].y, out[-1][1][0].font):
+            out[-1][1].append(g)
+        else:
+            out.append((g.ch, [g]))
+    signs = [(JOINED.get("".join(g.ch for g in gs)) if len(gs) > 1 else gs[0].ch, gs) for _, gs in out]
+    return [v for sign, gs in signs for v in ([(sign, gs)] if sign else [(g.ch, [g]) for g in gs])]
+
+
 def redraw(sheet: Sheet):
     """The page drawn again from nothing but its text (sign, place, font, size) and its rectangles."""
     from PIL import Image, ImageDraw
     im = Image.new("L", sheet.picture.size, 255)
     d = ImageDraw.Draw(im)
-    for g in sheet.glyphs:
+    wide, high = sheet.scale
+    for text, (g, *_) in joined(sheet.glyphs):
         if not has_face(g):
             continue
         fam = family(g.font)
         shade = round(0.299 * g.color[0] + 0.587 * g.color[1] + 0.114 * g.color[2])
-        d.text((g.x * SCALE, g.y * SCALE), g.ch, fill=min(shade, 120), anchor="ls",
+        if g.ch == "•":
+            _dot(im, g, g.x * wide, g.y * high, min(shade, 120))
+            continue
+        d.text((g.x * wide, g.y * high), text, fill=min(shade, 120), anchor="ls",
                font=_face(fam, g.bold, g.italic, round(g.size * SCALE, 2)))
     for s in sheet.shapes:
         if s.kind == "rect" and sum(s.color[:3]) < 600:
-            d.rectangle((s.x0 * SCALE, s.top * SCALE, max(s.x1 * SCALE - 1, s.x0 * SCALE), max(s.bottom * SCALE - 1, s.top * SCALE)),
-                        fill=0)
+            left, top = s.x0 * wide, s.top * high
+            d.rectangle((left, top, max(s.x1 * wide - 1, left), max(s.bottom * high - 1, top)), fill=0)
     return im
 
 
-def _grow(im, n: int):
-    """Every dark point made n points wider on all sides (the same as a MaxFilter of 2n + 1, six times faster)."""
-    from PIL import ImageChops
-    for dx, dy in ((1, 0), (0, 1)):
-        wide = im
-        for k in range(1, n + 1):
-            for s in (k, -k):
-                wide = ImageChops.lighter(wide, ImageChops.offset(im, dx * s, dy * s))
-        im = wide
-    return im
+def _dot(im, g: Glyph, x: float, y: float, shade: int) -> None:
+    """A round bullet, drawn four times as large and made small again: a font's hints move a dot by whole picture points."""
+    from PIL import Image, ImageChops, ImageDraw
+    size = round(g.size * SCALE)
+    left, top = int(x), int(y) - size
+    big = Image.new("L", (4 * size, 8 * size), 255)
+    ImageDraw.Draw(big).text((4 * (x - left), 4 * (y - top)), g.ch, fill=shade, anchor="ls",
+                             font=_face(family(g.font), g.bold, g.italic, round(4 * g.size * SCALE, 2)))
+    im.paste(ImageChops.darker(big.reduce(4), im.crop((left, top, left + size, top + 2 * size))), (left, top))
+
+
+def _bits(im, level: int) -> int:
+    """The points darker than `level`, one bit each, row after row in one long number: a whole page is compared at once."""
+    return int.from_bytes(im.point([1] * level + [0] * (256 - level), "1").tobytes(), "big")
+
+
+def _grow(bits: int, row: int, n: int) -> int:
+    """Every point made n points wider on all sides (the same as a MaxFilter of 2n + 1). row: the bits of a row."""
+    for step in (1, row):
+        wide = bits
+        for k in range(step, n * step + 1, step):
+            wide |= bits << k | bits >> k
+        bits = wide
+    return bits
 
 
 def unseen(sheet: Sheet) -> list[Glyph]:
     """Signs of the text without any dark ink at their place: covered, white or invisible."""
     out = []
     for g in sheet.glyphs:
-        box = tuple(int(v * SCALE) for v in (g.x0, g.y - 0.78 * g.size, g.x1, g.y + 0.25 * g.size))
+        box = tuple(int(v * k) for v, k in zip((g.x0, g.y - 0.78 * g.size, g.x1, g.y + 0.25 * g.size), 2 * sheet.scale))
         if box[2] <= box[0] or not g.painted or g.alpha < 128 or sheet.picture.crop(box).getextrema()[0] > 170:
             out.append(g)
     return out
 
 
+STRAY, UNSEEN = "ink that is not the text", "text that is not to be seen"
+
+
 def mismatch(sheet: Sheet, play: int = 2) -> list[tuple[float, float, str]]:
     """Places where the page and its redrawing differ by more than `play` picture points (a quarter of a PDF point): ink that no
     sign explains, or a sign without its ink. -> [(x, y in points, what)], the largest first."""
-    from PIL import ImageChops
-    drawn = redraw(sheet)
-    dark, any_ink = (lambda im: im.point(lambda v: 255 if v < 170 else 0)), (lambda im: im.point(lambda v: 255 if v < 244 else 0))
-    out = []
+    from PIL import Image
+    seen, drawn, out = sheet.picture, redraw(sheet), []
+    row = (seen.width + 7) // 8 * 8
+    dark = [_bits(im, 170) for im in (seen, drawn)]
     # the faintest mark counts as ink that must be explained; a sign must be there clearly, not faintly
-    for a, b, what in ((any_ink(sheet.picture), any_ink(drawn), "ink that is not the text"),
-                       (dark(sheet.picture), dark(drawn), "ink that is not the text"),
-                       (dark(drawn), dark(sheet.picture), "text that is not to be seen")):
-        rest = ImageChops.subtract(a, _grow(b, play))
-        out += [(x / SCALE, y / SCALE, what, n) for x, y, n in _spots(rest)]
+    for a, b, what in ((_bits(seen, 244), _bits(drawn, 244), STRAY), (*dark, STRAY), (*dark[::-1], UNSEEN)):
+        if rest := a & ~_grow(b, row, play):
+            left = Image.frombytes("1", seen.size, rest.to_bytes(row // 8 * seen.height, "big")).convert("L")
+            out += [(x / sheet.scale[0], y / sheet.scale[1], what, n) for x, y, n in _spots(left)]
     out.sort(key=lambda s: -s[3])
     return [s[:3] for s in out]
 

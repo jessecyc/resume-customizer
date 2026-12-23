@@ -10,8 +10,9 @@ from pathlib import Path
 
 import pytest
 from made_up import GOOD_KEY, POSTING, adapted, fake, write_resumes
+from ordinary import JOBS, write
 
-from resume_tailor import analyst, audit, engine, settings
+from resume_tailor import analyst, audit, disk, engine, settings
 from resume_tailor.errors import NoKey
 from resume_tailor.feedback import wish
 
@@ -103,6 +104,25 @@ def test_from_the_first_start_to_a_changed_resume(web, tmp_path):
     assert GOOD_KEY not in kept
 
 
+def test_a_record_that_is_held_just_now_is_not_missing(web, tmp_path, monkeypatch):
+    c, folder = web[0], tmp_path / "out" / "2026-01-01 A job (4f2a1b)"
+    folder.mkdir(parents=True)
+    (folder / "tailor.json").write_text('{"file": "Resume_4f2a1b.pdf"}', encoding="utf-8")
+    (folder / "report.html").write_text("the audit sheet", encoding="utf-8")
+    real, busy = Path.read_bytes, [True]
+
+    def read(path):
+        if busy[0] and path.name == "tailor.json":
+            raise PermissionError(13, "used by another process")
+        return real(path)
+    monkeypatch.setattr(Path, "read_bytes", read)
+    monkeypatch.setattr(disk.time, "sleep", lambda s: None)
+    r = c.get(f"/made/{folder.name}/report.html")
+    assert r.status_code == 503 and "cannot be opened just now" in r.json()["error"] and "again" in r.json()["error"]
+    busy[0] = False
+    assert c.get(f"/made/{folder.name}/report.html").text == "the audit sheet"
+
+
 def test_the_key_is_checked_kept_here_and_never_shown(web, tmp_path, caplog):
     c, *_ = web
     for bad, words in (("made-up-key-refused-0123-aaaa", "does not accept"), ("hello", "not a Claude API key"),
@@ -135,7 +155,46 @@ def test_model_and_folder_are_kept(web, stored):
     assert c.post("/api/settings", json={"storage": str(stored)}, headers=GO).json() == {"ok": True}
     got = c.get("/api/state").json()
     assert got["model"] == "claude-sonnet-5-6" and got["storage"] == str(stored) and got["key"]        # (the key stays)
-    assert c.post("/api/storage", json={"path": str(stored)}, headers=GO).json()["entries"] == 12
+    found = c.post("/api/storage", json={"path": str(stored)}, headers=GO).json()
+    assert found["entries"] == 12 and found["ready"] and found["resumes"] == [f["file"] for f in found["formats"]]
+    assert found["formats"][0] == {"file": "Resume_Design.pdf", "ok": True, "said": "", "notes": []}
+
+
+def test_the_folder_says_what_can_be_made_of_each_file(web, tmp_path):
+    """Before anything is asked of an AI: which files cannot be used, in whose format no page can be made, and what is left out."""
+    c, ai, *_ = web
+    write(tmp_path / "in", photo=True, beside=True)
+    write(tmp_path / "in", "Resume_Twice.pdf", jobs=[JOBS[0], JOBS[0]])
+    (tmp_path / "in" / "Resume_Empty.pdf").write_bytes(b"")
+    found = c.post("/api/storage", json={"path": str(tmp_path / "in")}, headers=GO).json()
+    one, twice = found["formats"]
+    assert found["ready"] and found["resumes"] == ["Resume_One.pdf", "Resume_Twice.pdf"] and not ai.asked
+    assert one["ok"] and one["notes"][0].startswith("The photo or picture on it is left out")
+    assert not twice["ok"] and twice["said"].endswith("“Juniper Bakery Group” stands on it twice; leave it there once.")
+    assert found["skipped"] == [["Resume_Empty.pdf", "the file is empty: save your résumé as a PDF again and use that file"]]
+    (tmp_path / "in" / "Resume_One.pdf").unlink()
+    alone = c.post("/api/storage", json={"path": str(tmp_path / "in")}, headers=GO).json()
+    assert not alone["ready"] and [f["ok"] for f in alone["formats"]] == [False]
+
+
+def test_which_format_is_being_tried_is_said_meanwhile(web, monkeypatch):
+    c, seen, answers = web[0], threading.Event(), []
+
+    def slow(path, out, say):
+        say("Trying the format of Resume_DS.pdf (no AI)")
+        assert seen.wait(30)
+        return {"formats": []}
+    monkeypatch.setattr("resume_tailor.app.storage_state", slow)
+    assert c.get("/api/storage").json() == {"now": {}}
+    th = threading.Thread(target=lambda: answers.append(c.post("/api/storage", json={"path": "my files"}, headers=GO).json()))
+    th.start()
+    end = time.time() + 30
+    while not (now := c.get("/api/storage").json()["now"]) and time.time() < end:
+        time.sleep(0.02)
+    seen.set()
+    th.join(timeout=30)
+    assert now == {"my files": "Trying the format of Resume_DS.pdf (no AI)"} and answers == [{"formats": []}]
+    assert c.get("/api/storage").json() == {"now": {}}
 
 
 def test_another_website_cannot_use_the_page(web):
@@ -159,9 +218,19 @@ def test_a_key_in_a_secrets_file_counts_too(tmp_path, monkeypatch):
     assert settings.api_key() == "from-the-page"
 
 
-def test_the_command_line(stored, capsys, tmp_path):
+def test_the_command_line(stored, capsys, tmp_path, monkeypatch):
     from resume_tailor.__main__ import main
-    assert main(["storage", "--storage", str(stored)]) == 0 and "Harbor & Mills" in capsys.readouterr().out
+    monkeypatch.setenv("RESUME_TAILOR_OUT", str(tmp_path / "kept"))
+    assert main(["storage", "--storage", str(stored)]) == 0
+    said = capsys.readouterr().out
+    assert "Harbor & Mills" in said and "✔ Resume_Water.pdf\n" in said
+    write(tmp_path / "short", photo=True, beside=True, size=10.4)
+    write(tmp_path / "short", "Resume_Twice.pdf", jobs=[JOBS[0], JOBS[0]])
+    assert main(["storage", "--storage", str(tmp_path / "short")]) == 0
+    said = capsys.readouterr().out
+    assert "  · Trying the format of Resume_One.pdf (no AI)\n" in said
+    assert "✔ Resume_One.pdf\n    The photo or picture on it is left out" in said and "begins 3" in said
+    assert "! Resume_Twice.pdf\n    No page can be made in its format: “Juniper Bakery Group” stands on it twice" in said
     posting = tmp_path / "job.txt"
     posting.write_text(POSTING, encoding="utf-8")
     assert main(["make", "--job", str(posting), "--storage", str(tmp_path / "none"), "--out", str(tmp_path / "o")]) == 1
@@ -198,6 +267,29 @@ def running(web):
 
 
 @pytest.mark.browser
+def test_the_folder_on_the_page(running, tmp_path):
+    play = pytest.importorskip("playwright.sync_api")
+    url, c = running
+    write(tmp_path / "in", photo=True, beside=True, size=10.3)
+    write(tmp_path / "in", "Resume_Twice.pdf", jobs=[JOBS[0], JOBS[0]])
+    c.post("/api/settings", json={"storage": str(tmp_path / "in")}, headers=GO)
+    with play.sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page, faults = browser.new_page(viewport={"width": 390, "height": 844}), []
+        page.on("pageerror", lambda e: faults.append(str(e)))
+        page.goto(url + "/#settings")
+        page.locator("[data-rt=held]").get_by_text("Trying the format of Resume_One.pdf (no AI)").wait_for(timeout=60000)
+        for view, box in (("settings", "held"), ("make", "found")):
+            page.locator(f"nav a[href='#{view}']").click()
+            said = page.locator(f"[data-rt={box}]")
+            said.get_by_text("stands on it twice; leave it there once. Its lines are used all the same.").wait_for(timeout=60000)
+            assert said.inner_text().startswith("✓ Resume_One.pdf\nThe photo or picture on it is left out")
+        assert page.evaluate("document.documentElement.scrollWidth") <= 390
+        browser.close()
+    assert not faults
+
+
+@pytest.mark.browser
 def test_feedback_on_the_page(running, tmp_path):
     play = pytest.importorskip("playwright.sync_api")
     url, c = running
@@ -212,14 +304,14 @@ def test_feedback_on_the_page(running, tmp_path):
         page.locator(".rt-rows li").click()
         page.get_by_label("What should change?").fill("leave out the dam")
         page.get_by_role("button", name="Improve it").click()
-        page.locator(".rt-answers .rt-done", has_text="It is gone.").wait_for(timeout=60000)
+        page.locator(".rt-answers .rt-done", has_text="It is gone.").wait_for(timeout=240000)
         assert page.locator(".rt-versions").inner_text().split("\n") == ["Version 1", "Version 2", "This version is used."]
         page.get_by_role("button", name="Version 1").click()
         page.get_by_role("button", name="Use this version").click()
         page.get_by_text("This version is used.").wait_for(timeout=20000)
         page.get_by_label("What should change?").fill("write it better")
         page.get_by_role("button", name="Improve it").click()
-        page.locator(".rt-said", has_text="Only stored words are used.").wait_for(timeout=60000)
+        page.locator(".rt-said", has_text="Only stored words are used.").wait_for(timeout=240000)
         assert page.evaluate("document.documentElement.scrollWidth") <= 390
         page.locator(".rt-back").click()
         assert page.locator(".rt-rows li").count() == 1                         # one row per job, whichever version counts

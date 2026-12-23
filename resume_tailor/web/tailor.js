@@ -68,6 +68,7 @@ const PAGE = `
         <button type="button" data-rt-choose="folder">Choose…</button>
         <button type="button" data-rt="foldersave">Save</button></div>
       <div class="rt-small" data-rt="foldersaid" aria-live="polite"></div>
+      <div class="rt-small rt-muted" data-rt="held"></div>
       <div class="rt-small rt-muted" data-rt="foldernote" hidden></div></section>
     <section class="rt-card"><h2>Keep in mind for every résumé</h2>
       <textarea class="rt-short" data-rt="wishes" aria-label="Keep in mind for every résumé"
@@ -165,7 +166,8 @@ export function mount(root, { go, theme = () => document.documentElement.dataset
     box.innerHTML = `<button type="button" class="rt-link rt-back">‹ ${back}</button>
       ${m.approved ? "" : `<div class="rt-note rt-err"><b>Not approved.</b> ${esc(m.problem)}</div>`}
       <div class="rt-head">
-        <div><h2>${heading(m)}</h2><div class="rt-small rt-muted">${result(m)} · ${when(m.made_at)}</div></div>
+        <div><h2>${heading(m)}</h2><div class="rt-small rt-muted">${result(m)} · ${when(m.made_at)}</div>
+          ${m.full && m.full < 90 ? `<div class="rt-small">This page is ${m.full} % full. More lines in your stored résumés would fill it.</div>` : ""}</div>
         <div class="rt-line">${m.approved
           ? `<a class="rt-btn" href="${address(m, m.file)}" download="${esc(m.file)}">Download</a>` : ""}
           <button type="button" data-rt-open="${esc(m.folder)}">Open folder</button></div></div>
@@ -265,18 +267,33 @@ export function mount(root, { go, theme = () => document.documentElement.dataset
       <span>${esc(m.name)} <span class="rt-muted rt-small">${esc(m.note)}</span></span>
       <span class="rt-muted rt-small">${esc(m.about)} per résumé</span></label>`).join("");
   }
-  // what the résumé folder holds — said under the button: above it, the answer moved the button from under the press
-  // that had just left the folder's box, and the press did nothing
+  // what the résumé folder holds, and in the format of which files a page can be made — said under the button: above it, the
+  // answer moved the button from under the press that had just left the folder's box, and the press did nothing
   async function look() {
     const path = $("storage").value.trim(), box = $("found");
+    const inSettings = () => {                            // (the same folder there: the same answer)
+      if ($("folder").value.trim() === path) { $("held").className = box.className; $("held").innerHTML = box.innerHTML; }
+    };
     box.className = "rt-small rt-muted"; box.textContent = path && "Reading…";
+    inSettings();
     if (!path) return;
-    const d = await api("api/storage", { path });
+    let d = null;
+    (async () => {                                        // (each stored résumé's format is tried: which one, meanwhile)
+      while (await new Promise(r => setTimeout(r, 700)), !d) {
+        const { now } = await api("api/storage");
+        if (!d && now?.[path] && $("storage").value.trim() === path) { box.textContent = now[path]; inSettings(); }
+      }
+    })();
+    d = await api("api/storage", { path });
     if ($("storage").value.trim() !== path) return;
-    if (d.error) return say("found", d.error, true);
-    box.innerHTML = `${esc(d.resumes.join(", "))}<br>${d.entries} entries, ${d.lines} lines to choose from`
+    if (d.error) say("found", d.error, true);
+    else box.innerHTML = d.formats.map(f => `<div>${f.ok ? `<span class="rt-ok">✓</span>` : `<span class="rt-bad">!</span>`} ${esc(f.file)}`
+        + (f.said ? `<br><span class="rt-bad">${esc(f.said)}</span>${d.ready ? " Its lines are used all the same." : ""}` : "")
+        + f.notes.map(n => `<br>${esc(n)}`).join("") + "</div>").join("")
+      + `${d.entries} entries, ${d.lines} lines to choose from`
       + d.skipped.map(([n, w]) => `<br>Not used: ${esc(n)} (${esc(w)})`).join("")
       + d.conflicts.map(x => `<br><span class="rt-bad">${esc(x)}</span>`).join("");
+    inSettings();
   }
 
   // ---- make one: the form, then its steps, then the résumé — in the same place, wherever you look meanwhile

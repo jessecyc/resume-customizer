@@ -149,6 +149,9 @@ def report(r: dict, pdf: bytes = b"", sources: dict[str, bytes] | None = None) -
     steps = "".join(f"<br>{e(x)}" for x in r.get("review_steps", []))
     notes = "".join(f"<div class=say><b>Your stored résumés disagree:</b> {e(x)}.</div>" for x in r.get("conflicts", []))
     notes += "".join(f"<div class=say><b>Not used:</b> {e(n)} — {e(w)}</div>" for n, w in r.get("skipped", []))
+    notes += "".join(f"<div class=say><b>{e(r['spacing_of'])}:</b> {e(x)}</div>" for x in r.get("notes", []))
+    if r.get("full", 100) < 90:
+        notes += f"<div class=say><b>This page is {r['full']} % full.</b> More lines in your stored résumés would fill it.</div>"
     seal = r.get("seal") or {}
     state = (f"<div class='state ok'>Approved · {passed} of {len(checks)} checks passed</div>" if ok else
              f"<div class='state bad'>Not approved</div><p class=bad>{e(r['problem'])}</p>")
@@ -165,6 +168,6 @@ def report(r: dict, pdf: bytes = b"", sources: dict[str, bytes] | None = None) -
 <h2>What the job asks for</h2><p>{e(r['role_summary'])}<br>{e(r['verdict'])}</p>{asks}
 <h2>What nobody checked</h2><ul>{"".join(f"<li>{e(x)}</li>" for x in UNCHECKED)}</ul>
 <h2>How it was made</h2><p>{e(r.get('who') or 'The AI')} scored your stored lines and looked at the page. It wrote no word of it: the program copied
-the lines, chose the best set that fills one page, and drew it with the distances of {e(r.get('spacing_of') or r['closest_resume'])}.{steps}</p>
+the lines, chose the best set for one page, and drew it with the distances of {e(r.get('spacing_of') or r['closest_resume'])}.{steps}</p>
 <p class=dim>Closest stored résumé: {e(r['closest_resume'])} · read from {e(', '.join(r['resumes']))} · {e(r['model'])} · {cost} · {r['seconds']:.0f} s</p>
 <details><summary>Lines left out · {len(r['left_out'])}</summary>{left}</details></main></body></html>"""

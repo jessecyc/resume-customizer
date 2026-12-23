@@ -8,29 +8,43 @@
         tailor.json                 the same as data
 
 Beside the folders: sources/ (the stored résumés each one was copied from, under the fingerprint of their content — a
-proof can be repeated when your own files have changed since), index.jsonl (one line for each folder, a later line counts),
-costs.jsonl (what Claude cost, day by day), readings.json (stored files the proofreader has typed off their picture),
-pairs.json (pairs of lines judged to tell the same achievement, or not) and wishes.json (what you said for every résumé)."""
+proof can be repeated when your own files have changed since), index.jsonl (one line for each folder, a later line counts;
+it also says how the page is known again by its content, and what an auditor objected to), costs.jsonl (what every try cost, and
+for which job), readings.json (stored files the proofreader has typed off their picture), pairs.json (pairs of lines judged to
+tell the same achievement, or not), formats.json (in the format of which stored résumé a page can be made, and why not in the
+others) and wishes.json (what you said for every résumé)."""
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
 import threading
+import time
 import unicodedata
 import uuid
 from pathlib import Path
 
+from . import disk
+from .errors import TailorError, Unreadable
 from .planner import Plan, Scores
 from .reader import plain
 from .report import picture, report
 from .storage import Bank
 
 NAME = re.compile(r"(?:NOT-APPROVED_)?Resume(?:_[A-Za-z0-9]{1,10})?_[0-9a-f]{4,8}\.pdf")      # the files made here
+PART = re.compile(r"\.part-[0-9a-f]{32}")                    # a folder that is not finished yet
+NEEDED = 1 << 20                    # bytes: about what one folder takes
+log = logging.getLogger("resume_tailor.audit")
 _lock = threading.RLock()
+
+
+def now() -> str:
+    return dt.datetime.now().astimezone().isoformat(timespec="seconds")
 
 
 def ascii_name(text: str, most: int) -> str:
@@ -61,8 +75,34 @@ def _put(path: Path, data: bytes | str) -> None:
 def _swap(path: Path, data: bytes | str) -> None:
     """A file replaced as a whole: a reader sees the old or the new one, never half of it."""
     part = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}")
-    _put(part, data)
-    os.replace(part, path)
+    try:
+        _put(part, data)
+        disk.move(part, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            part.unlink()
+        raise
+
+
+def can_write(root: Path) -> None:
+    """Tried before anything is paid for: a page that cannot be kept is lost. Raises a TailorError that says it."""
+    part = root / f".part-{uuid.uuid4().hex}"
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        part.mkdir()
+        _put(part / "try", bytes(NEEDED))
+        for n in ("index.jsonl", "costs.jsonl"):             # (a page these do not name is never found again)
+            if (root / n).is_file():
+                disk.patiently(lambda n=n: open(root / n, "ab").close())
+    except OSError as e:
+        raise TailorError(f"Nothing can be saved in the folder {root} ({e.strerror or type(e).__name__}): no résumé is made "
+                          "before it can be kept. Is the disk full, or the folder or a file in it protected?") from e
+    finally:
+        shutil.rmtree(part, ignore_errors=True)
+    for old in root.glob(".part-*"):                         # (left over: a program held its files for too long)
+        with contextlib.suppress(OSError):
+            if PART.fullmatch(old.name) and time.time() - old.stat().st_mtime > 600:
+                shutil.rmtree(old, ignore_errors=True)
 
 
 def write(root: Path, record: dict, pdf: bytes, posting: str, sources: dict[str, bytes] | None = None) -> Path:
@@ -75,28 +115,55 @@ def write(root: Path, record: dict, pdf: bytes, posting: str, sources: dict[str,
             _swap(root / "sources" / f"{sha}.pdf", data)
     name = folder_name(f"{record['made_at'][:10]} {record['company'] or 'Employer'} — {record['title'] or 'Role'}", 90)
     part = root / f".part-{uuid.uuid4().hex}"
-    part.mkdir()
-    _put(part / record["file"], pdf)
-    _put(part / "posting.txt", posting)
-    _put(part / "tailor.json", json.dumps(record, ensure_ascii=False, indent=1))
-    _put(part / "report.html", report(record, pdf, sources or {}))
-    with _lock:
-        final, n = root / f"{name} ({record['tag']})", 2
-        while final.exists():                                # made again on the same day: the earlier one is kept
-            final = root / f"{name} ({record['tag']}-{n})"
-            n += 1
-        part.rename(final)
+    try:
+        part.mkdir()
+        _put(part / record["file"], pdf)
+        _put(part / "posting.txt", posting)
+        _put(part / "tailor.json", json.dumps(record, ensure_ascii=False, indent=1))
+        _put(part / "report.html", report(record, pdf, sources or {}))
+        with _lock:
+            final, n = root / f"{name} ({record['tag']})", 2
+            while final.exists():                            # made again on the same day: the earlier one is kept
+                final = root / f"{name} ({record['tag']}-{n})"
+                n += 1
+            disk.move(part, final)
+    except Exception:
+        shutil.rmtree(part, ignore_errors=True)
+        raise
     _note(root, record, final.name)
     return final
 
 
 def _note(root: Path, record: dict, folder: str) -> None:
-    _append(root / "index.jsonl", {**{k: record.get(k) for k in ("job_key", "bank", "version", "posting", "approved", "file",
-                                                                "after", "family")}, "folder": folder})
+    _append(root / "index.jsonl", {
+        **{k: record.get(k) for k in ("job_key", "bank", "version", "posting", "approved", "file", "after", "family", "made_at",
+                                      "content")},
+        "sha256": (record.get("seal") or {}).get("sha256"), "refused": objection(record),
+        "second": (record.get("second_opinion") or {}).get("ok"), "folder": folder})
+
+
+def objection(record: dict) -> str:
+    """What the auditors said against this page — Claude's own, or those of a program that uses this package ("" = nothing).
+    One that broke down said nothing about it."""
+    second = record.get("second_opinion") or {}
+    said = "; ".join(f"{x['where']}: {x['what']}" for o in [*(record.get("auditors") or []), *(second.get("opinions") or [])]
+                     if o["ok"] is not True and o["looked_at"] > 0 for x in o["objections"])
+    return said[:300] or ("no reason given" if second.get("ok") is False else "")
+
+
+def content_mark(text: str) -> str:
+    """The same page, made again: its text (plain_text), whatever the time in the file."""
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def refused_before(root: Path, bank: str, version: str, content: str) -> dict | None:
+    """The index row of a page with this very content that an auditor refused."""
+    return next((r for r in reversed(index(root)) if r.get("refused") and
+                 (r.get("bank"), r.get("version"), r.get("content")) == (bank, version, content)), None)
 
 
 def _append(path: Path, row: dict) -> None:
-    with _lock, open(path, "a+b") as fh:
+    with _lock, disk.patiently(lambda: open(path, "a+b")) as fh:
         fh.seek(0, os.SEEK_END)
         torn = False
         if fh.tell():                                        # (a line cut off by a power failure: the next one starts anew)
@@ -109,14 +176,14 @@ def _append(path: Path, row: dict) -> None:
 
 def _lines(path: Path) -> list[str]:
     """(a line cut off in the middle of a letter must not hide the others)"""
-    return path.read_bytes().decode("utf-8", errors="replace").split("\n")
+    return disk.read(path).decode("utf-8", errors="replace").split("\n")
 
 
 def source(root: Path, sha: str) -> bytes:
     """A stored résumé as it was when a page was copied from it — if its content still has that fingerprint."""
     if not re.fullmatch(r"[0-9a-f]{64}", sha or ""):
         raise ValueError("no fingerprint")
-    data = (root / "sources" / f"{sha}.pdf").read_bytes()
+    data = disk.read(root / "sources" / f"{sha}.pdf")
     if hashlib.sha256(data).hexdigest() != sha:
         raise ValueError("a kept copy was changed")
     return data
@@ -136,7 +203,7 @@ def _change(folder: Path, change) -> dict:
     """A kept record changed, with its report."""
     folder = Path(folder)
     with _lock:
-        r = json.loads((folder / "tailor.json").read_text(encoding="utf-8"))
+        r = json.loads(disk.read(folder / "tailor.json"))
         change(r)
         _swap(folder / "tailor.json", json.dumps(r, ensure_ascii=False, indent=1))
         try:
@@ -155,28 +222,36 @@ def second_opinion(folder: Path, opinions: list, ok: bool, model: str = "") -> d
     """What auditors of another program said about a kept résumé (auditors.Opinion, or the same as data)."""
     rows = [o if isinstance(o, dict) else o.as_dict() for o in opinions]
     return _change(folder, lambda r: r.update(second_opinion={
-        "ok": bool(ok), "model": model, "at": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "opinions": rows}))
+        "ok": bool(ok), "model": model, "at": now(), "opinions": rows}))
 
 
 def withdraw(folder: Path, why: str) -> None:
-    """An approved résumé that must not be used any more."""
+    """An approved résumé that must not be used any more — also one whose folder is gone: the index says it then."""
+    folder = Path(folder)
+
     def change(r: dict) -> None:
         r.update(approved=False, problem=f"withdrawn: {why}")
         if not r["file"].startswith("NOT-APPROVED_"):
             new = f"NOT-APPROVED_{r['file']}"
             try:
-                (Path(folder) / r["file"]).rename(Path(folder) / new)
+                disk.move(folder / r["file"], folder / new)
                 r["file"] = new
             except OSError:                                  # (it is open somewhere, or gone: the record says it all the same)
                 pass
-    _change(folder, change)
+    try:
+        _change(folder, change)
+    except (FileNotFoundError, ValueError):                  # (or its record is no longer readable)
+        last = next((r for r in reversed(index(folder.parent)) if r.get("folder") == folder.name), None)
+        if last:
+            _append(folder.parent / "index.jsonl", {**last, "approved": False})
 
 
 def _json(path: Path) -> dict:
+    """(one that is held by another program is not taken for empty: it would be written anew without what it holds)"""
     try:
-        got = json.loads(path.read_text(encoding="utf-8"))
+        got = json.loads(disk.read(path))
         return got if isinstance(got, dict) else {}
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):
         return {}
 
 
@@ -190,15 +265,36 @@ def note_reading(root: Path, sha: str, row: dict) -> None:
         _swap(root / "readings.json", json.dumps({**_json(root / "readings.json"), sha: row}, ensure_ascii=False, indent=1))
 
 
+def rehearsal(root: Path, bank: str, version: str) -> tuple[dict[str, str], dict[str, list[str]]] | None:
+    """What engine.rehearsed found for this state of the storage, by this version of the program: file -> why not, and file -> the
+    ids of what stays off its pages."""
+    got = _json(root / "formats.json").get(bank)
+    fine = isinstance(got, dict) and got.get("version") == version and all(isinstance(got.get(k), dict) for k in ("formats", "kept_off")) \
+        and all(isinstance(v, str) for v in got["formats"].values()) and all(
+            isinstance(v, list) and all(isinstance(i, str) for i in v) for v in got["kept_off"].values())
+    return (got["formats"], got["kept_off"]) if fine else None
+
+
+def note_rehearsal(root: Path, bank: str, version: str, formats: dict[str, str], kept_off: dict[str, list[str]]) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    with _lock:
+        kept = _json(root / "formats.json")
+        kept.pop(bank, None)
+        _swap(root / "formats.json", json.dumps({**dict(list(kept.items())[-19:]), bank: {
+            "version": version, "at": now(), "formats": formats, "kept_off": kept_off}}, ensure_ascii=False, indent=1))
+
+
 def _text_mark(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:24]
 
 
 def judged(root: Path, bank: Bank) -> dict[frozenset, bool]:
-    """The pairs of lines somebody has judged -> do they tell the same achievement? As line ids of this bank."""
+    """The pairs of lines somebody has judged -> do they tell the same achievement? As line ids of this bank. Two lines that
+    stand together on one of your résumés do not, whoever noted it."""
     ids = {_text_mark(ln.text): ln.id for e in bank.entries for ln in e.lines}
-    rows = ((k.split("+"), v) for k, v in _json(root / "pairs.json").items())
-    return {frozenset((ids[a], ids[b])): bool(v["same"]) for (a, b), v in rows if a in ids and b in ids}
+    rows = ((k.split("+"), bool(v["same"])) for k, v in _json(root / "pairs.json").items())
+    return {frozenset((ids[a], ids[b])): same for (a, b), same in rows
+            if a in ids and b in ids and not (same and bank.together(ids[a], ids[b]))}
 
 
 def note_pairs(root: Path, bank: Bank, pairs: dict[tuple[str, str], bool], by: str) -> None:
@@ -207,6 +303,8 @@ def note_pairs(root: Path, bank: Bank, pairs: dict[tuple[str, str], bool], by: s
     with _lock:
         known = _json(root / "pairs.json")
         for (a, b), same in pairs.items():
+            if same and bank.together(a, b):
+                continue
             x, y = bank.line(a).text, bank.line(b).text
             key = "+".join(sorted((_text_mark(x), _text_mark(y))))
             if same or not known.get(key, {}).get("same"):
@@ -223,9 +321,8 @@ def wishes(root: Path) -> list[dict]:
 def set_wishes(root: Path, texts: list[str]) -> None:
     root.mkdir(parents=True, exist_ok=True)
     known = {w["text"]: w["at"] for w in wishes(root)}
-    now = dt.datetime.now().astimezone().isoformat(timespec="seconds")
     with _lock:
-        _swap(root / "wishes.json", json.dumps({"wishes": [{"text": t, "at": known.get(t, now)} for t in dict.fromkeys(texts)]},
+        _swap(root / "wishes.json", json.dumps({"wishes": [{"text": t, "at": known.get(t) or now()} for t in dict.fromkeys(texts)]},
                                                ensure_ascii=False, indent=1))
 
 
@@ -265,9 +362,8 @@ def prefer(root: Path, folder: str) -> dict | None:
 _read: dict[str, tuple] = {}
 
 
-def index(root: Path) -> list[dict]:
-    """One row per kept tailoring, oldest first: job_key, bank, version, approved, file, folder (its name)."""
-    path = root / "index.jsonl"
+def _rows(path: Path) -> list[dict]:
+    """The lines of a .jsonl file, read once for each state of it."""
     try:
         st = path.stat()
     except OSError:
@@ -276,12 +372,26 @@ def index(root: Path) -> list[dict]:
     if _read.get(str(path), (None,))[0] != stamp:
         rows = []
         for ln in _lines(path):
-            try:
+            with contextlib.suppress(ValueError):            # (a line cut off by a power failure hides no other)
                 rows.append(json.loads(ln))
-            except ValueError:                               # (a line cut off by a power failure)
-                continue
-        _read[str(path)] = (stamp, rows)
+        _read[str(path)] = (stamp, [r for r in rows if isinstance(r, dict)])
     return _read[str(path)][1]
+
+
+def index(root: Path) -> list[dict]:
+    """One row per kept tailoring and per change of it, oldest first (_note)."""
+    return _rows(root / "index.jsonl")
+
+
+_marks: dict[str, tuple] = {}
+
+
+def marks(root: Path) -> frozenset[str]:
+    """What the pages kept here are known by, wherever a copy of one lies: the SHA-256 and the name of each."""
+    rows = index(root)
+    if _marks.get(str(root), (None,))[0] is not rows:
+        _marks[str(root)] = (rows, frozenset(x for r in rows for x in (r.get("sha256"), r.get("file")) if x))
+    return _marks[str(root)][1]
 
 
 def record(root: Path, folder: str) -> dict | None:
@@ -289,9 +399,11 @@ def record(root: Path, folder: str) -> dict | None:
     if not folder or folder != Path(folder).name or folder.startswith("."):
         return None
     try:
-        return {**json.loads((root / folder / "tailor.json").read_text(encoding="utf-8")), "folder": str(root / folder)}
-    except (OSError, ValueError):
+        return {**json.loads(disk.read(root / folder / "tailor.json")), "folder": str(root / folder)}
+    except (FileNotFoundError, NotADirectoryError, ValueError):
         return None
+    except OSError as e:
+        raise Unreadable(f"The record of {folder} cannot be opened just now ({type(e).__name__})", root / folder) from e
 
 
 def records(root: Path, most: int = 200) -> list[dict]:
@@ -299,34 +411,40 @@ def records(root: Path, most: int = 200) -> list[dict]:
     names = sorted((d.name for d in root.iterdir() if d.is_dir() and d.name != "sources"), reverse=True) if root.is_dir() else []
     got = []
     for name in names:
-        r = record(root, name)
-        if r:
-            got.append(r)
+        with contextlib.suppress(Unreadable):
+            r = record(root, name)
+            if r:
+                got.append(r)
         if len(got) >= most:
             break
     return sorted(got, key=lambda r: r.get("made_at", ""), reverse=True)
 
 
+def costs(root: Path) -> list[dict]:
+    """One row per try that was paid for, oldest first (note_cost)."""
+    return _rows(root / "costs.jsonl")
+
+
+_spent: dict[tuple, float] = {}     # (folder, day) -> dollars, as this program counted them itself: the file can be gone, or full
+
+
 def spent_on(root: Path, day: dt.date) -> float:
-    """Dollars Claude cost on that day (tailorings that ended without a résumé are in costs.jsonl)."""
-    total = 0.0
-    try:
-        lines = _lines(root / "costs.jsonl")
-    except OSError:
-        return 0.0
-    for ln in lines:
+    """Dollars Claude cost on that day, also for tries that ended without a résumé. Of two counts the larger one."""
+    noted = sum(float(r.get("dollars") or 0) for r in costs(root) if r.get("day") == day.isoformat())
+    return round(max(noted, _spent.get((str(root), day.isoformat()), 0.0)), 4)
+
+
+def note_cost(root: Path, dollars: float | None, what: str, page: str = "", **job) -> None:
+    """page: the folder of the page that came of it ("" = none) · job: whose try it was (engine._this)"""
+    today = dt.date.today()
+    with _lock:
+        _spent[str(root), today.isoformat()] = spent_on(root, today) + (dollars or 0)
         try:
-            row = json.loads(ln)
-            if row.get("day") == day.isoformat():
-                total += float(row.get("dollars") or 0)
-        except (ValueError, TypeError, AttributeError):      # (a line cut off by a power failure hides no other)
-            continue
-    return round(total, 4)
-
-
-def note_cost(root: Path, dollars: float | None, what: str) -> None:
-    root.mkdir(parents=True, exist_ok=True)
-    _append(root / "costs.jsonl", {"day": dt.date.today().isoformat(), "dollars": dollars or 0, "for": what})
+            root.mkdir(parents=True, exist_ok=True)
+            _append(root / "costs.jsonl", {"day": today.isoformat(), "at": now(), "dollars": dollars or 0, "for": what,
+                                           "page": page, **job})
+        except OSError as e:
+            log.warning("a cost of $%.2f could not be written down: %s", dollars or 0, e)
 
 
 def describe(bank: Bank, plan: Plan, scores: Scores, facts: dict) -> dict:
@@ -362,5 +480,5 @@ def plain_text(sections: list, bank: Bank) -> str:
             if p.header:
                 h = p.header.header
                 out += [" ".join(x for x in (plain(a), plain(b)) if x) for a, b in [(h.left, h.right), *h.details]]
-            out += [f"• {ln.text}" for ln in p.lines]
+            out += [ln.text if ln.rows else f"• {ln.text}" for ln in p.lines]
     return "\n".join(out)

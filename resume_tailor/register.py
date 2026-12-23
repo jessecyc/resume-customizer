@@ -10,7 +10,7 @@ REQUIREMENTS = {
     "whole": "Complete, nothing mixed up, nothing told twice",
     "contact": "Your right contact details",
     "format": "Exactly the format of your stored résumés",
-    "place": "Centred on the page, with even spacing",
+    "place": "Placed on the page like your résumé, with even spacing",
     "ats": "Readable for applicant tracking systems",
     "file": "One clean page, nothing hidden in it",
 }
@@ -27,7 +27,7 @@ PROOF = {
     "columns": ("format", "Edges, line breaks and letter spacing"),
     "signs": ("format", "Bullets, lines under the titles, underlined links"),
     "distances": ("place", "Distances between the rows"),
-    "middle": ("place", "White space: above = below, left = right"),
+    "middle": ("place", "White space around the text, as on your files"),
     "fields": ("ats", "An ATS finds every field"),
     "hidden": ("file", "Nothing hidden, covered, active or extra"),
 }
@@ -41,7 +41,7 @@ CHECKS = {
     "edges": ("format", "House edges"),
     "rules": ("format", "One line under every section title"),
     "spacing": ("place", "One value for each kind of distance"),
-    "centred": ("place", "Centred on the page"),
+    "centred": ("place", "The place of the text on the page"),
     "order": ("ats", "Read in the right order by three readers"),
     "embedded": ("ats", "Real text, embedded fonts"),
     "findable": ("ats", "Contact details and section titles are plain text at the top"),
@@ -62,6 +62,7 @@ class Check:
     detail: str                              # what was measured, in one sentence
     looked_at: int                           # how many things it measured: none is a refusal
     problems: list[str] = field(default_factory=list)
+    stopped: bool = False                    # it broke down: no word about the page, and never a yes
 
     @property
     def name(self) -> str:
@@ -87,7 +88,7 @@ def run(cid: str, job, *args) -> Check:
     try:
         return result(cid, *job(*args))
     except Exception as e:
-        return Check(cid, False, f"the check itself stopped ({type(e).__name__}: {str(e)[:120]})", 0, [str(e)[:200]])
+        return Check(cid, False, f"the check itself stopped ({type(e).__name__}: {str(e)[:120]})", 0, [str(e)[:200]], True)
 
 
 def problem(checks: list[Check], needed: dict) -> str:

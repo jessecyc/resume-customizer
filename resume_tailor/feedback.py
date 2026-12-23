@@ -7,10 +7,11 @@ them, and the page goes through the whole audit like any other. When they cannot
 from __future__ import annotations
 
 import itertools
+import re
 from dataclasses import dataclass, field
 
 from .errors import NotApproved
-from .planner import Plan, Scores
+from .planner import TOO_SHORT, Plan, Scores
 from .storage import Bank
 
 LISTS = ("show", "leave_out", "show_entry", "leave_out_entry", "first")
@@ -83,8 +84,10 @@ def weigh(scores: Scores, changes: list[dict]) -> Scores:
 
 def fit(make, rows: list[dict], bank: Bank):
     """make(Want) -> (plan, style), or NotApproved when no page can keep it. -> (plan, style, Want): with every wish, or with
-    as many as fit, the latest first."""
+    as many as fit, the latest first (one that does not fit keeps the reason: outcome() says it)."""
     rows = [r for r in rows if r["possible"]]
+    for r in rows:
+        r.pop("why", None)
     try:
         w = want(rows, bank)
         return *make(w), w
@@ -98,9 +101,27 @@ def fit(make, rows: list[dict], bank: Bank):
         try:
             best = (*make(w), w)
             keep.insert(0, r)
-        except NotApproved:
-            continue
+        except NotApproved as e:
+            r["why"] = str(e)
     return best or (*make(Want()), Want())
+
+
+def _plain_why(text: str) -> str:
+    text = text.removeprefix("No page is possible: ").rstrip(".")
+    return text[:1].lower() + text[1:]
+
+
+def _why_not(r: dict, bank: Bank) -> str:
+    """Why no page could keep this wish. (Leaving something out fails for another reason than putting something in.)"""
+    why, out = r.get("why") or "", set(r["leave_out"]) | {ln.id for e in r["leave_out_entry"] for ln in bank.entry(e).lines}
+    if out and not (r["show"] or r["show_entry"]):
+        few = re.search("the section (“.+?”) has at least", why)
+        if why == TOO_SHORT or few:
+            return ("without it too few lines are left to fill a page in your format" if not few else
+                    f"without it {few[1]} has fewer entries than on any of your résumés"
+                    ) + ": store another résumé with other lines that can take its place"
+        return _plain_why(why) or "without it no page is possible in your format"
+    return "not every part of it fits on one full page in your format"
 
 
 def outcome(rows: list[dict], plan: Plan, model: str, bank: Bank) -> list[dict]:
@@ -116,14 +137,15 @@ def outcome(rows: list[dict], plan: Plan, model: str, bank: Bank) -> list[dict]:
             missing.append("a line that stands on every one of your résumés always stays")
         elif set(r["show"]) - used or set(r["leave_out"]) & used or set(r["show_entry"]) - set(on) \
                 or set(r["leave_out_entry"]) & set(on):
-            missing.append("not every part of it fits on one full page in your format")
+            missing.append(_why_not(r, bank))
         if any(frozenset(p) in bank.overlaps for p in itertools.combinations(r["show"], 2)):
             missing = ["two of these lines tell the same achievement, so only one of them can be shown"]
         lead = [x for x in r["first"] if x in on]
         if lead and [x for x in on if x in lead] != lead:
             missing.append("jobs stay newest first, only projects can be put in another order")
         if r["format_of"] and r["format_of"] != model:
-            missing.append(f"no full page is possible in the spacing of {r['format_of']}")
+            missing.append(_plain_why(bank.unfit.get(r["format_of"], ""))
+                           or f"no full page is possible in the spacing of {r['format_of']}")
         done = r["possible"] and not missing
         out.append({"asked": r["asked"], "done": done,
                     "answer": r["answer"] if done or not r["possible"] else f"Not done: {'; '.join(missing)}."})

@@ -17,8 +17,8 @@ import uuid
 from pathlib import Path
 
 from . import analyst, audit, settings
-from .engine import Job, open_storage, revise, tailor
-from .errors import NotApproved, TailorError
+from .engine import Job, revise, storage_state, tailor
+from .errors import NotApproved, TailorError, Unreadable
 
 log = logging.getLogger("resume_tailor.app")
 WEB = Path(__file__).resolve().parent / "web"
@@ -90,6 +90,10 @@ def make_app(out: Path | None = None, storage: Path | None = None, key=None, on_
         answer.headers["Content-Security-Policy"] = "frame-ancestors 'self'"
         return answer
 
+    @app.exception_handler(Unreadable)
+    def held(request: Request, e: Unreadable):
+        return JSONResponse({"error": f"{e} — try again in a moment"}, status_code=503)
+
     @app.get("/")
     @app.get("/{name}")
     def page(name: str = "page.html"):
@@ -102,7 +106,7 @@ def make_app(out: Path | None = None, storage: Path | None = None, key=None, on_
     def state():
         counts = audit.current(out)
         made = [{k: r.get(k) for k in ("company", "title", "made_at", "approved", "problem", "file", "dollars",
-                                       "closest_resume", "after", "answers", "said")}
+                                       "closest_resume", "after", "answers", "said", "full")}
                 | {"folder": Path(r["folder"]).name, "family": r.get("family") or r.get("tag"), "can_change": bool(r.get("analysis")),
                    "current": Path(r["folder"]).name in counts or not r.get("family"),
                    "checks": len(r.get("checks") or []),
@@ -147,14 +151,22 @@ def make_app(out: Path | None = None, storage: Path | None = None, key=None, on_
         settings.save(**changes)
         return {"ok": True}
 
+    trying: dict[str, str] = {}                              # résumé folder -> what is being done with it now
+
     @app.post("/api/storage")
     def look(body: dict):
+        path = str(body.get("path") or "")
         try:
-            bank, _ = open_storage(str(body.get("path") or ""))
+            return storage_state(path, out, say=lambda said: trying.update({path: said}))
         except (TailorError, OSError) as e:
             return {"error": str(e)}
-        return {"resumes": [r.path.name for r in bank.resumes], "skipped": bank.skipped, "conflicts": bank.conflicts,
-                "entries": sum(bool(e.headers) for e in bank.entries), "lines": len(bank.line_ids)}
+        finally:
+            trying.pop(path, None)
+
+    @app.get("/api/storage")
+    def looking():
+        """(asked while the answer above is awaited: each trial page takes a second or two)"""
+        return {"now": dict(trying)}
 
     @app.post("/api/tailor")
     def make(body: dict):

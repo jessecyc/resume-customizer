@@ -2,8 +2,9 @@
 new page by the program."""
 import pytest
 from made_up import POSTING, adapted, analysis, fake, write_resumes
+from ordinary import in_the_middle
 
-from resume_tailor import Job, audit, engine, revise, tailor
+from resume_tailor import Job, audit, engine, feedback, planner, revise, tailor
 from resume_tailor.errors import TailorError
 from resume_tailor.feedback import wish
 
@@ -78,6 +79,23 @@ def test_the_model_says_done_but_the_page_says_no(first, stored, bank):
     """A school cannot go: every stored résumé carries it. The answer comes from the page, not from the model."""
     v, _ = _say(first, stored, bank, "drop the first school", wish("no first school", leave_out_entry=["E1"], answer="It is gone."))
     assert not v.answers[0]["done"] and "It is gone" not in v.answers[0]["answer"]
+
+
+def test_too_little_left_without_it_is_the_reason(tmp_path):
+    """One résumé, and nothing else is stored: without one of its jobs there is no page. (Not: it does not fit.)"""
+    in_the_middle(tmp_path / "in")
+    now = engine.open_storage(tmp_path / "in")[0]
+    ai = lambda **kw: fake(now, analysis=analysis(now, closest="Resume_One"), **kw).claude()                    # noqa: E731
+    r = tailor(JOB, tmp_path / "in", tmp_path / "out", claude=ai())
+    cafe = _entry(now, "Tamarack")
+    v = revise(r.pdf.name, "leave out the coffee shop job", tmp_path / "in", tmp_path / "out",
+               claude=ai(feedback=adapted(wish("no coffee shop", leave_out_entry=[cafe.id], answer="It is gone."))))
+    assert not v.changed and v.answers == [{"asked": "no coffee shop", "done": False, "answer": (
+        "Not done: without it “EXPERIENCE” has fewer entries than on any of your résumés: store another résumé with other lines that "
+        "can take its place.")}]
+    row = {**wish("no coffee shop", leave_out_entry=[cafe.id]), "why": planner.TOO_SHORT}
+    assert feedback._why_not(row, now) == ("without it too few lines are left to fill a page in your format: store another résumé "
+                                           "with other lines that can take its place")
 
 
 def test_more_of_a_theme(first, stored, bank):

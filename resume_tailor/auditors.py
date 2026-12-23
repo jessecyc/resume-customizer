@@ -4,7 +4,8 @@
                         be there. The program compares its typing with the text of the page.
     Format inspector    sees the page beside your stored résumés and must give a verdict on every point of a fixed list.
     Content auditor     reads the page against your stored résumés: does every entry belong together, is an achievement told
-                        twice, does anything contradict or break off?
+                        twice, does anything contradict or break off? (Two lines that stand together on one of your résumés
+                        are two achievements to you: such a claim is settled by the program.)
 
 An auditor can only OBJECT. Nothing it says can approve a résumé: approval needs every check of the program as well
 (checks.py), and an auditor that cannot be asked, or that leaves out a part of its answer, counts as an objection.
@@ -14,6 +15,7 @@ Who answers is the caller's choice: an `ask(name, system, parts, schema) -> dict
 that uses this package can let a model of another company look at the same page again (audit.second_opinion)."""
 from __future__ import annotations
 
+import collections
 import difflib
 import io
 import re
@@ -133,16 +135,21 @@ def proofread(ask: Ask, pdf: bytes, sheet: witness.Sheet | None = None, name: st
     cut = strips(sheet)
     read = [_compared(rows, lines) for (_, _, rows), lines in zip(cut, _typed(ask, pdf, cut, 200, name))]
     objections, settled = [], []
+
+    def cleared(row: witness.Row, first: str, how: str) -> dict:
+        want = spelled(row.text)
+        return {"where": want[:70], "what": f"first typed as “{_differs(want, first)}”", "answer": f"typed exactly as the text {how}"}
     odd = [i for i, (_, more) in enumerate(read) if more]
-    if odd:                                                # (typed as more lines than there are: those strips once more)
+    if odd:                                                # (words the text does not have: those strips once more)
         second = [_compared(cut[i][2], lines) for i, lines in zip(odd, _typed(ask, pdf, [cut[i] for i in odd], 300, name))]
         for i, now in zip(odd, second):
-            settled += [{"where": x[:70], "what": "typed as a line of its own", "answer": "not there on a second reading"}
+            settled += [{"where": x[:70], "what": "typed beyond the text of the page", "answer": "not there on a second reading"}
                         for x in read[i][1] if x not in now[1]]
+            settled += [cleared(row, first, "on a second reading") for row, first in read[i][0]
+                        if not any(row is r for r, _ in now[0])]
             read[i] = now
     doubts, extra = [d for ds, _ in read for d in ds], [x for _, more in read for x in more]
-    if extra:                                              # a line more than the text has
-        objections += [{"where": x[:70], "what": "the picture shows a line that is not in the text of the page"} for x in extra]
+    objections += [{"where": x[:70], "what": "the picture shows a line that is not in the text of the page"} for x in extra]
     if len(doubts) > 14:
         objections.append({"where": "the page", "what": f"{len(doubts)} lines read differently from the page's text"})
     elif doubts:
@@ -150,8 +157,7 @@ def proofread(ask: Ask, pdf: bytes, sheet: witness.Sheet | None = None, name: st
         for (row, first), second in zip(doubts, again):
             want = spelled(row.text)
             if second == want:
-                settled.append({"where": want[:70], "what": f"first typed as “{_differs(want, first)}”",
-                                "answer": "typed exactly as the text on a closer look"})
+                settled.append(cleared(row, first, "on a closer look"))
             else:
                 objections.append({"where": want[:70], "what": f"the picture reads “{_differs(want, second)}”"})
     n = len(sheet.rows)
@@ -177,19 +183,43 @@ def _typed(ask: Ask, pdf: bytes, cut: list, dpi: int, name: str) -> list[list[st
 
 
 def _compared(rows: list[witness.Row], lines: list[str]) -> tuple[list[tuple[witness.Row, str]], list[str]]:
-    """-> (the rows that were typed differently, each with what was typed; the lines typed beyond them). Only where a line
-    ends is no difference: "University" and "Portland, ME" typed as two lines stand on one."""
-    want, got = [spelled(r.text) for r in rows], [s for s in (spelled(x) for x in lines) if s]
-    doubts, extra = [], []
-    for op, a, b, c, d in difflib.SequenceMatcher(None, want, got, autojunk=False).get_opcodes():
-        if op == "equal" or " ".join(want[a:b]) == " ".join(got[c:d]):
+    """-> (the rows that were typed differently, each with what was typed there; what was typed beyond them). Words are
+    compared, not lines: where a reader ends a line is no difference ("University" and "Portland, ME" stand on one), also
+    beside a slip. A slip is a doubt about the row it falls in. Words with no row of their own — between two rows, or typed
+    as a line of their own that fills no gap — are beyond the text."""
+    want = [(w, i) for i, r in enumerate(rows) for w in spelled(r.text).split()]
+    got = [(w, i) for i, x in enumerate(lines) for w in spelled(x).split()]
+    size = collections.Counter(i for _, i in got)
+    typed: list[list[str]] = [[] for _ in rows]
+    doubts, extra = set(), []
+    for op, a, b, c, d in difflib.SequenceMatcher(None, [w for w, _ in want], [w for w, _ in got], autojunk=False).get_opcodes():
+        new, room = got[c:d], (d - c) - (b - a)            # (room: so many words more than the text has here)
+        # words that repeat what stands beside them fit in more than one place: every one of them counts (the end of a row
+        # printed once more below it is a line of its own, though it could stand inside the row above)
+        back, on = 0, 0
+        if op in ("insert", "delete"):
+            x, i, j = (got, c, d) if op == "insert" else (want, a, b)
+            while min(a, c) > back and want[a - back - 1][0] == got[c - back - 1][0] == x[j - back - 1][0]:
+                back += 1
+            while b + on < len(want) and d + on < len(got) and want[b + on][0] == got[d + on][0] == x[i + on][0]:
+                on += 1
+        if op == "insert" and any(k in (0, len(want)) or want[k - 1][1] != want[k][1] for k in range(a - back, a + on + 1)):
+            extra.append(" ".join(w for w, _ in new))
             continue
-        for k in range(max(b - a, d - c)):
-            if a + k < b:
-                doubts.append((rows[a + k], got[c + k] if c + k < d else ""))
-            else:
-                extra.append(got[c + k])
-    return doubts, extra
+        if op == "delete":
+            a, b = a - back, b + on
+        whole = {}
+        for i, n in collections.Counter(i for _, i in new).items() if op != "equal" else ():
+            if n == size[i] <= room:
+                room -= n
+                whole[i] = " ".join(w for w, k in new if k == i)
+        extra += whole.values()
+        new = [x for x in new if x[1] not in whole]
+        for k, (w, _) in enumerate(new):
+            typed[want[min(a + k, max(a, b - 1))][1]].append(w)
+        if op != "equal" and (a < b or new):
+            doubts |= {i for _, i in want[a:b]} or {want[a][1]}
+    return [(rows[i], " ".join(typed[i])) for i in sorted(doubts)], extra
 
 
 def _closer(ask: Ask, pdf: bytes, rows: list[witness.Row], name: str) -> list[str]:
@@ -230,15 +260,19 @@ between lines): a new page within what they show is the same. Say false only for
 the place, and never for the choice of the text, the number of lines or the wording."""
 
 ASPECTS = {
-    "head": "the name and the contact lines: font, size, centred, links",
-    "titles": "the section titles: capitals, bold, size, the drawn line under each and its length and distance",
+    "head": "the name and the contact lines: font, size, place (in the middle or at the left, as there), links",
+    "titles": "the section titles: capitals or not, bold, size, place, the drawn line under each (if they have one there) and "
+              "its length and distance",
     "headings": "the headings of jobs, schools and projects: bold, size, starting at the same left edge",
     "right_edge": "places and dates: at the right, all ending at one edge, in the same style",
     "details": "the lines under the headings (role, tools): italics, size, indent",
     "bullets": "the bullets: the same small sign, the same indent, the text aligned under itself on the next line",
     "spacing": "the distances between lines, entries and sections: even, none wider or narrower than its like",
-    "margins": "the white space around the text: the same left and right, and the same above and below (centred on the page)",
-    "whole": "nothing is cut off, overlapping, doubled, torn apart, faint, coloured or misplaced; the page looks finished",
+    "margins": "the white space around the text: the same left and right, and the same above and below (centred on the page) — "
+               "or, where the finished ones begin at the top and end earlier, the same above; how full the page is, is not your "
+               "question",
+    "whole": "nothing is cut off, overlapping, doubled, torn apart, faint, misplaced or in a colour that the finished ones do not "
+             "have there; the page looks finished",
 }
 
 
@@ -303,7 +337,8 @@ stored résumés and stand there in the same words. False when anything is mixed
 broken off.
 Then look at the page as a whole:
 - "told_twice": two lines of the new page that tell the same achievement or duty in other words, so that a reader would \
-notice the repetition. Lines about different work at the same employer, or that only share a tool or a figure, are not.
+notice the repetition; or a line that says once more what a heading says (a degree's minor, honours, an office), then name the \
+entry of that heading. Lines about different work at the same employer, or that only share a tool or a figure, are not.
 - "contradictions": two places of the new page that cannot both be true (dates, numbers, titles, degrees).
 - "unfinished": lines that break off or miss a word.
 Report only what is really there: most pages have none of these. The order of the lines, their choice and their style are \
@@ -311,8 +346,9 @@ not your question."""
 
 
 def audit_content(ask: Ask, stored_text: str, page_text: str, entries: list[str], lines: list[str],
-                  name: str = "content auditor") -> Opinion:
-    """entries / lines: the ids of page_text (P1, P1.1 …), every one of which must be judged."""
+                  shown: dict[str, set[str]], name: str = "content auditor") -> Opinion:
+    """(all but `ask`: proof.as_text) entries / lines: the ids of page_text (P1, P1.1 …), every one of which must be judged ·
+    shown: for each line, and for the heading of each entry, the stored résumés that show it"""
     pick = {"type": "string", "enum": lines + entries}
     pair = {"type": "array", "items": _object({"a": pick, "b": pick, "why": TEXT})}
     schema = _object({
@@ -335,12 +371,20 @@ def audit_content(ask: Ask, stored_text: str, page_text: str, entries: list[str]
     bad += [{"where": f"{x['a']} and {x['b']}", "what": f"they contradict each other: {x['why']}"}
             for x in got["contradictions"] if x["a"] != x["b"]]
     bad += [{"where": x["id"], "what": f"unfinished: {x['why']}"} for x in got["unfinished"]]
-    twice = [x for x in got["told_twice"] if x["a"] != x["b"] and x["a"] in lines and x["b"] in lines]
-    bad += [{"where": f"{x['a']} and {x['b']}", "what": f"the same achievement twice: {x['why']}"} for x in twice]
+    twice, settled = [], []
+    for x in got["told_twice"]:
+        if x["a"] != x["b"]:
+            row = {"where": f"{x['a']} and {x['b']}", "what": f"the same achievement twice: {x['why']}"}
+            both = sorted(shown.get(x["a"], set()) & shown.get(x["b"], set()))
+            if both:
+                settled.append({**row, "answer": f"your own résumé {both[0]} shows both"})
+            else:
+                bad.append(row)
+                twice += [x] * (x["a"] in lines and x["b"] in lines)               # (two lines can be kept apart: engine.py)
     return Opinion("Content auditor", not bad, f"read all {len(entries)} entries and {len(lines)} lines against your stored "
                    "résumés: " + ("each belongs together, nothing is told twice or contradicts" if not bad else
                                   f"{len(bad)} objection{'s' * (len(bad) > 1)}"),
-                   len(entries) + len(lines), bad, [], [[x["a"], x["b"]] for x in twice])
+                   len(entries) + len(lines), bad, settled, [[x["a"], x["b"]] for x in twice])
 
 
 # ---- all of them (where a program has no threads, it puts its own way to do several things at a time here) ---------------------------------------------------------------------------------------------------

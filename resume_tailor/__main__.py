@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 from . import settings
-from .engine import Job, approved, open_storage, revise, tailor
+from .engine import FULL, Job, approved, open_storage, revise, storage_state, tailor
 from .errors import TailorError
 
 
@@ -56,6 +56,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"\n✔ {r.pdf}\n  report: {r.folder / 'report.html'}{cost}")
             for x in r.record.get("conflicts", []):
                 print(f"  ! {x}")
+            if r.record.get("full", 100) < FULL:
+                print(f"  ! The page is {r.record['full']} % full: more lines in your stored résumés would fill it")
             return 0
         if a.do == "change":
             v = revise(a.file, a.said, a.storage, a.out, api_key=settings.api_key(), model=a.model or settings.model(),
@@ -69,9 +71,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"✔ {r.path}\n  unchanged since its approval, every row still proven from your stored files\n  SHA-256 {r.sha256}")
             return 0
         if a.do == "storage":
-            bank, style = open_storage(a.storage)
-            for r in bank.resumes:
-                print(f"✔ {r.path.name}")
+            state = storage_state(a.storage, settings.out_folder(), say=lambda m: print(f"  · {m}"))
+            bank, style = open_storage(a.storage, settings.out_folder())
+            for f in state["formats"]:
+                print(f"{'✔' if f['ok'] else '!'} {f['file']}" + "".join(f"\n    {x}" for x in [f["said"], *f["notes"]] if x))
             for n, why in bank.skipped:
                 print(f"– {n}: {why}")
             for x in bank.conflicts:
@@ -80,8 +83,13 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"\n{e.id} {e.name or 'Skills'}  [{', '.join(e.seen_in)}]")
                 for ln in e.lines:
                     print(f"   {ln.id}  {ln.text}")
-            print(f"\nFormat: text from {style.left:.1f} to {style.right:.1f} pt, white space above and below "
-                  f"{style.white[0]:.1f}–{style.white[1]:.1f} pt, page {style.page[0]:.0f} × {style.page[1]:.0f} pt")
+            for r in bank.resumes:
+                s = style.like(r.key)
+                place = f"begins {s.top:.1f} pt from the top" if s.top is not None else \
+                    f"white space above and below {s.white[0]:.1f}–{s.white[1]:.1f} pt"
+                print(f"\nFormat of {r.path.name}: text from {s.left:.1f} to {s.right:.1f} pt, {place}, page {s.page[0]:.0f} × "
+                      f"{s.page[1]:.0f} pt", end="")
+            print()
             return 0
         from .app import serve
         return serve(getattr(a, "port", 8770), not getattr(a, "no_browser", False))

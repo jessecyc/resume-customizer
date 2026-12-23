@@ -27,5 +27,5 @@ class NotApproved(TailorError):
 
 
 class Unreadable(NotApproved):
-    """The kept résumé cannot be opened at this moment (another program holds it): it says nothing about the page, which
-    stays as it is."""
+    """A file cannot be opened at this moment (another program holds it), or a check could not be finished: it says nothing
+    about the page, which stays as it is, and nothing is made or handed over now."""

@@ -26,6 +26,7 @@ STYLE = Style(
            ("heading", True, False): 11.04, ("heading", False, True): 10.08, ("heading", False, False): 10.08,
            ("detail", False, True): 10.08, ("bullet", True, False): 10.08, ("bullet", False, False): 10.08},
     marker=("rect", 51.72, 2.88, 3.0, 5.3), rule=(31.0, 581.0, 6.2, 0.72), underline=(1.16, 0.6), white=(29.0, 31.0),
+    lined=[("contact", "", True)],
     gaps={"name>contact": (11.2, 12.6), "contact>section": (18.8, 23.5), "section>heading": (15.3, 17.5),
           "section>bullet": (14.7, 16.6), "heading>detail": (12.6, 13.6), "heading>bullet": (12.8, 13.6),
           "detail>bullet": (12.4, 13.2), "line>bullet": (12.4, 13.2), "bullet>cont": (12.2, 12.9),
