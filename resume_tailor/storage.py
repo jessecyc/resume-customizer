@@ -418,7 +418,7 @@ def facts_of(h: Header) -> tuple:
 
 
 def parse_dates(text: str) -> tuple[dt.date, dt.date] | None:
-    """"Jul. 2024 – Jan. 2025", "Jun – Aug 2025", "Summer 2025" -> (start, end); "Present" is the far future."""
+    """"Jun. 2024 – Nov. 2024", "Jun – Aug 2025", "Summer 2025" -> (start, end); "Present" is the far future."""
     got, year = [], ""
     for name, number, y, alone in reversed(WHEN.findall(text)):
         year = y or year                                     # (a month alone is of the year that follows)

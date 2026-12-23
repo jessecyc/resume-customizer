@@ -26,7 +26,7 @@ def test_a_stored_resume_is_read_whole(stored):
         "mailto:mara@example.org", "https://www.example.org/mara"]
     first = r.sections[2].entries[0]
     assert first.header.text == ("Harbor & Mills (Regional Engineering Office) | Portland, ME / Design Intern | Tools: Civil 3D, "
-                                 "SWMM | Sep. 2025 – Dec. 2025")
+                                 "SWMM | Oct. 2025 – Feb. 2026")
     assert [x.text for x in first.bullets] == list(HARBOR_A[1])
 
 
@@ -46,7 +46,7 @@ EDITED = [(250, 40, "Times-Bold", 16, "Mara J. Ellison"), (31, 75, "Helvetica-Bo
           (50, 116, "Helvetica", 10, "\u2022"), (67, 116, "Helvetica", 10, "Planned the pipes of an add-"),
           (90, 55, "Times-Roman", 10, "mara@example.org"),
           # added later: stored at the end of the file, shown in the middle of the page
-          (500, 90, "Helvetica-Bold", 11, "Portland, ME"), (67, 129, "Helvetica", 10, "on district with a 7-"),
+          (500, 90, "Helvetica-Bold", 11, "Portland, ME"), (67, 129, "Helvetica", 10, "on district with a 9-"),
           (67, 142, "Helvetica", 10, "member team."), (480, 103, "Helvetica-Oblique", 10, "Sep. 2025")]
 
 
@@ -55,7 +55,7 @@ def test_an_edited_pdf_is_read_as_the_page_shows_it(tmp_path):
     rows = EDITED + [(67 + 2.4 * i, 142, "Helvetica", 10, " ") for i in range(25)]
     e = read_resume(_hand_made(tmp_path / "edited.pdf", rows)).sections[0].entries[0]
     assert e.header.text == "Harbor & Mills | Portland, ME / Design Intern | Sep. 2025"
-    assert e.bullets[0].text == "Planned the pipes of an add-on district with a 7-member team."
+    assert e.bullets[0].text == "Planned the pipes of an add-on district with a 9-member team."
 
 
 def test_a_page_that_fits_no_pattern_is_refused_not_guessed(tmp_path):
@@ -79,7 +79,7 @@ def test_a_second_page_is_the_reason_that_is_said(stored, tmp_path):
 
 
 def test_dates():
-    assert parse_dates("Jul. 2024 – Jan. 2025") == (dt.date(2024, 7, 1), dt.date(2025, 1, 1))
+    assert parse_dates("Jun. 2024 – Nov. 2024") == (dt.date(2024, 6, 1), dt.date(2024, 11, 1))
     assert parse_dates("Mar 2025 - Present")[1].year == 9999 and parse_dates("Portland, ME") is None
 
 

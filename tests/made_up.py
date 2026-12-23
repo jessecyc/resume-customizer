@@ -52,8 +52,8 @@ def project(name, *lines, link="https://example.org/report"):
 
 SCHOOLS = [
     job("Lakeshore Technical University", "", "Duluth, MN", "Master of Engineering in Water Resources",
-        "Aug. 2026 – May 2028 (Expected)", "**Coursework:** Hydraulic Modelling, Groundwater Flow, River Engineering"),
-    job("Fenwick College (FC)", "", "Bangor, ME", "Bachelor of Science in Civil Engineering", "Sep. 2020 – Jun. 2025",
+        "Sep. 2026 – Dec. 2027 (Expected)", "**Coursework:** Hydraulic Modelling, Groundwater Flow, River Engineering"),
+    job("Fenwick College (FC)", "", "Bangor, ME", "Bachelor of Science in Civil Engineering", "Sep. 2021 – May 2025",
         "**GPA: 3.8/4.0**; Received two Dean's Awards; Ranked top 8% in the department",
         "**Coursework:** Structural Analysis, Soil Mechanics, Surveying, Concrete Design, Hydrology")]
 SKILLS = ["**Modelling:** HEC-RAS, SWMM, EPANET, MODFLOW, Civil 3D, AutoCAD, QGIS",
@@ -65,14 +65,14 @@ FIELD_SKILLS = ["**Site:** Daily reports, safety briefings, quantity take-offs, 
 
 HARBOR_A = job(
     "Harbor & Mills", "Regional Engineering Office", "Portland, ME", "Design Intern | Tools: Civil 3D, SWMM",
-    "Sep. 2025 – Dec. 2025",
+    "Oct. 2025 – Feb. 2026",
     "Modelled the storm drains of a 40-hectare district in SWMM, sized 12 replacement pipes and two detention "
     "basins, and lowered the computed flood depth at the lowest crossing by 38% for the ten-year storm.",
     "Drew 26 plan and profile sheets in Civil 3D for the drainage package, checked them against the survey "
     "with a senior engineer, and answered 14 questions of the city's reviewers before the permit was issued.")
 HARBOR_C = job(
     "Harbor & Mills", "Regional Engineering Office", "Portland, ME", "Design Intern | Tools: Civil 3D, SWMM, Excel",
-    "Sep. 2025 – Dec. 2025",
+    "Oct. 2025 – Feb. 2026",
     "Sized 12 replacement pipes and two detention basins for a 40-hectare district after modelling its storm "
     "drains, lowering the computed flood depth at the lowest crossing by 38%, within the client's budget.",
     "Prepared the permit package of the drainage works with 26 drawings, coordinated the answers to 14 "
@@ -86,20 +86,20 @@ BRIDGE = job(
     "reporting time for each bridge from two days to three hours for the crew of five inspectors.")
 CITY = job(
     "City of Alder Falls", "Public Works", "Alder Falls, MI", "Project Assistant | Tools: QGIS, Primavera P6",
-    "Jul. 2024 – Jan. 2025",
+    "Jun. 2024 – Nov. 2024",
     "Mapped 61 miles of water mains in QGIS from paper records and field checks, ranked every segment by age "
     "and break history, and proposed the first 4 miles of a replacement program the council then funded.",
     "Tracked the schedule and the payments of 6 street projects in Primavera P6, reported weekly to the city "
     "engineer, and found $83K of quantities that had been billed twice by two paving subcontractors.")
 SITE = job(
-    "Granite Row Builders", "", "Augusta, ME", "Site Intern | Tools: Bluebeam, Excel", "Jan. 2024 – May 2024",
+    "Granite Row Builders", "", "Augusta, ME", "Site Intern | Tools: Bluebeam, Excel", "Nov. 2023 – Mar. 2024",
     "Supervised concrete placements for a 4-storey clinic with the site engineer, took 90 cylinder samples, "
     "and stopped one delivery whose slump was outside the limits before it reached the formwork.",
     "Prepared weekly safety briefings for a crew of 35 and followed every open point of the inspections until "
     "it was closed, so that the site finished its spring season without a single lost-time accident.")
 LAB = job(
-    "River Mechanics Laboratory, Fenwick College", "", "Bangor, ME", "Research Assistant | Advisor: Prof. Ines Okafor",
-    "Jul. 2024 – Aug. 2025",
+    "River Mechanics Laboratory, Fenwick College", "", "Bangor, ME", "Research Assistant | Supervisor: Dr. Ines Okafor",
+    "May 2024 – Jul. 2025",
     "Built a 6-meter flume experiment on scour around bridge piers, automated the depth readings with laser "
     "sensors and Python, and measured 48 runs whose results now serve as the laboratory's reference set.",
     "Calibrated a HEC-RAS model of the Penrose River with three gauged floods to within 9 cm of the observed "

@@ -622,10 +622,10 @@ def test_where_a_reader_ends_a_line_is_no_difference(made, bank):
     def slip(strips):
         for s in strips:
             for x in s["lines"]:
-                x["left"], x["right"] = (x[k].replace("38%", "88%").replace("Dec. 2025", "Dec 2025") for k in ("left", "right"))
+                x["left"], x["right"] = (x[k].replace("38%", "88%").replace("Feb. 2026", "Feb 2026") for k in ("left", "right"))
     seen = auditors.proofread(reader(lambda s: (slip(s), in_two(s)), times=1), r.pdf.read_bytes())
     assert seen.ok and asked == ["proofreader"] * 2 and len(seen.settled) >= 2       # (a slip beside such a line is one doubt)
-    assert all("88%" in x["what"] or "Dec 2025" in x["what"] for x in seen.settled)
+    assert all("88%" in x["what"] or "Feb 2026" in x["what"] for x in seen.settled)
 
     def beside(strips):
         slip(strips)

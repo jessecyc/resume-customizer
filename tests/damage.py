@@ -147,7 +147,7 @@ def damage(*needed: str):
 
 # ---- the words -----------------------------------------------------------------------------------------------------
 WORDS = {
-    "a figure": ("38%", "83%"), "a year": ("Dec. 2025", "Dec. 2026"), "a month": ("Sep. 2025", "Feb. 2025"),
+    "a figure": ("38%", "83%"), "a year": ("Feb. 2026", "Feb. 2027"), "a month": ("Oct. 2025", "Dec. 2025"),
     "a verb": ("Modelled", "Invented"), "a place": ("Portland, ME", "Portland, OR"), "a tool": ("MODFLOW,", "MODPATH,"),
     "a small word": ("two detention", "ten detention"), "a comma": ("basins, and", "basins and"), "a capital": ("SWMM", "Swmm"),
     "a double letter": ("replacement", "replacment"), "an employer": ("Harbor & Mills", "Harbour & Mills"),
