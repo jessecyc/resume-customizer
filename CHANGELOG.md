@@ -1,5 +1,13 @@
 # Changes
 
+## 1.0.2 · 2026-12-23
+
+A stranger followed the README word by word:
+- Mac: a double-click on `tailor.command` could not start it. The file was not marked as a program in the repository; now it is, also in
+  the ZIP.
+- Settings: a folder picked with *Choose…* is saved and looked at at once. It stayed unsaved, above the files of the folder before.
+- The commands in the README name the Python that has the packages.
+
 ## 1.0.1 · 2026-12-23
 
 **More ordinary résumés, and an honest answer before anything costs money.** Of 21 ordinary one-page résumés that were called

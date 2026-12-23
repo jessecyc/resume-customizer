@@ -3,6 +3,7 @@ import ast
 import json
 import re
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -285,8 +286,25 @@ def test_the_folder_on_the_page(running, tmp_path):
             said.get_by_text("stands on it twice; leave it there once. Its lines are used all the same.").wait_for(timeout=60000)
             assert said.inner_text().startswith("✓ Resume_One.pdf\nThe photo or picture on it is left out")
         assert page.evaluate("document.documentElement.scrollWidth") <= 390
+        # a folder picked in the computer's own window is saved and looked at, without another press
+        write(tmp_path / "other", "Resume_Elsewhere.pdf")
+        page.route("**/api/choose", lambda r: r.fulfill(json={"path": str(tmp_path / "other")}))
+        page.locator("nav a[href='#settings']").click()
+        page.locator("[data-rt-choose=folder]").click()
+        page.locator("[data-rt=held]").get_by_text("✓ Resume_Elsewhere.pdf").wait_for(timeout=60000)
+        assert "Resume_One" not in page.locator("[data-rt=held]").inner_text()
+        assert c.get("/api/state").json()["storage"] == str(tmp_path / "other")
         browser.close()
     assert not faults
+
+
+def test_a_mac_may_start_it_with_a_double_click():
+    """The mark that makes a file a program stands in the repository (a copy without one: nothing to look at)."""
+    root = Path(__file__).resolve().parent.parent
+    got = subprocess.run(["git", "ls-files", "-s", "tailor.command"], cwd=root, capture_output=True, text=True)
+    if got.returncode or not got.stdout:
+        pytest.skip("no git repository")
+    assert got.stdout.startswith("100755 ")
 
 
 @pytest.mark.browser

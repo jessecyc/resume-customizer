@@ -30,7 +30,7 @@ You need [Python](https://www.python.org/downloads/) 3.11 or newer and a
 3. The first start installs its packages (a minute or two), then opens http://127.0.0.1:8770.
 4. **Settings → Claude API key:** paste your key. It is checked for free and stays on your computer.
 5. **Settings → Résumé folder:** choose the folder with your résumés. Under it stands, for each file, whether a page can be made in
-   its format; if not, why, and what to do.
+   its format; if not, why, and what to do. (A folder you type instead: press *Save*.)
 
 Close the window to stop it. To update: replace the files (or `git pull`); your key, settings and results stay.
 
@@ -104,7 +104,8 @@ The program that made the page does not get to approve it. Three groups look at 
 | **Three auditors** (AI) | only what they need | the *proofreader* types the page from its picture, and the program compares it letter by letter; the *format inspector* compares it with your résumés; the *content auditor* checks that every line belongs where it stands |
 
 One failed check, or one auditor's objection, and there is no résumé, only a file called `NOT-APPROVED_…` and the reason. Every
-approved file is sealed with its SHA-256; `python -m resume_tailor check <file>` proves it again at any time.
+approved file is sealed with its SHA-256; `.venv\Scripts\python -m resume_tailor check <file>` (Mac, Linux: `.venv/bin/python …`)
+proves it again at any time.
 
 **What nobody can check:** whether your stored résumés tell the truth or contain a typo (they are copied as they stand),
 whether your links still work, and how one employer's own system treats the file. The audit sheet says so too.
@@ -137,6 +138,9 @@ storage_state("my résumés", "tailored", say=print)   # free: for each file, ca
 
 `tailor`, `revise` and `storage_state` take `say`: it is called with one sentence before each step, for instance
 *Trying the format of Resume_DS.pdf (no AI)*. A program that has other things to do meanwhile does them there.
+
+The same from a terminal in this folder, with the Python that the first start put there: write `.venv\Scripts\python` (Mac, Linux:
+`.venv/bin/python`) for `python`.
 
 ```
 python -m resume_tailor make --job posting.txt --storage FOLDER --company NAME --title ROLE

@@ -330,7 +330,7 @@ export function mount(root, { go, theme = () => document.documentElement.dataset
     else if (k.rtGo) go(k.rtGo);
     else {
       b.disabled = true; const d = await api("api/choose", {}); b.disabled = false;
-      if (d.path) { $(k.rtChoose).value = d.path; if (k.rtChoose === "storage") look(); }
+      if (d.path) { $(k.rtChoose).value = d.path; if (k.rtChoose === "storage") look(); else $("foldersave").click(); }
     }
   });
   // a press on the tab you are on (outside this element: the host's) = back to its start
